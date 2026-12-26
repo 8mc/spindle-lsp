@@ -1,7 +1,7 @@
 import type { CompletionItem } from 'vscode-languageserver';
 import { isSpecialPassage, lexJs, pieceOffset, tokenizeMarkupTolerant, type CompletionContainer } from '@rohal12/spindle/tooling';
 import { widgetSources } from '../core/markup/widgets.js';
-import type { Position } from '../core/types.js';
+import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { encodeStringLiteralBody } from '../core/parsing/js-string-literal.js';
@@ -44,12 +44,15 @@ export function getCompletions(
   if (!cursor?.passage.isMarkup) return [];
   const { passage, content, at } = cursor;
 
+  const editRange = (start: number, end: number): Range | undefined => {
+    const range = passage.range(start, end);
+    // LSP completion edits must stay on the cursor's line.
+    if (range.start.line === position.line && range.end.line === position.line) return range;
+  };
   /** The edit that replaces `[start, end)` of the passage with an item's text. */
   const editing = (items: CompletionItem[], start: number, end: number): CompletionItem[] => {
-    const range = passage.range(start, end);
-    // Completion text edits must stay on the cursor's line.
-    if (range.start.line !== position.line || range.end.line !== position.line) return [];
-    return items.map(item => ({ ...item, textEdit: { range, newText: item.insertText ?? item.label } }));
+    const range = editRange(start, end);
+    return range ? items.map(item => ({ ...item, textEdit: { range, newText: item.insertText ?? item.label } })) : [];
   };
   // The edit replaces the typed prefix, and the identifier characters that
   // follow the cursor, so accepting an item never duplicates what is there
@@ -93,9 +96,11 @@ export function getCompletions(
     }, context.goal);
     if (!root) return [];
     const inLinkLabel = context.containers?.some(container => container.kind === 'link-label');
-    return getDotPathCompletions(root.sigil, root.name, workspace).map(item => {
+    return getDotPathCompletions(root.sigil, root.name, workspace).flatMap(item => {
       const isIdentifier = /^[A-Za-z_$][\w$]*$/.test(item.label);
       const start = codeOffset(isIdentifier ? identifier.start : identifier.dotStart!);
+      const range = editRange(start, end);
+      if (!range) return [];
       const optional = context.code.slice(identifier.dotStart, identifier.start).startsWith('?.') ? '?.' : '';
       let field = JSON.stringify(item.label);
       // The markup tokenizer sees bracket delimiters before the JS string is decoded.
@@ -103,7 +108,7 @@ export function getCompletions(
       return {
         ...item,
         textEdit: {
-          range: passage.range(start, end),
+          range,
           newText: encodeCompletion(isIdentifier ? item.label : `${optional}[${field}]`, context.containers),
         },
       };

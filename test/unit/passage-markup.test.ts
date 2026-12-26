@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { macroCalls, passagePieces } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
+
+vi.mock('@rohal12/spindle/tooling', { spy: true });
 
 function workspace(text: string, uri = 'file:///story.tw'): WorkspaceModel {
   const ws = new WorkspaceModel();
@@ -18,6 +21,22 @@ const SOURCE = [
 ].join('\n');
 
 describe('PassageMarkup (the tooling API through the workspace)', () => {
+  it('indexes an empty outline without calling the markup analyzers for its empty bodies (#595)', () => {
+    vi.mocked(passagePieces).mockClear();
+    vi.mocked(macroCalls).mockClear();
+    const body = '{goto "P0"}\n';
+    const outline = Array.from({ length: 1000 }, (_, index) => `:: P${index}\n`).join('');
+    const ws = workspace(`${outline}:: Start\n${body}`);
+    try {
+      expect(ws.passages.getAllPassages()).toHaveLength(1001);
+      for (const analyzer of [passagePieces, macroCalls]) {
+        expect(vi.mocked(analyzer).mock.calls.map(([content]) => content)).toEqual([body]);
+      }
+    } finally {
+      ws.dispose();
+    }
+  });
+
   it('reads tokens, pairing and pieces per passage', () => {
     const doc = workspace(SOURCE).markup.get('file:///story.tw')!;
     expect(doc.passages.map(p => p.passage.name)).toEqual(['StoryVariables', 'Start', 'Next']);

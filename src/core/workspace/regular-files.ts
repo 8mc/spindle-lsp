@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fchmodSync, fchownSync, fstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync, type BigIntStats } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { TextDecoder } from 'node:util';
-import { preserveLinuxAttributes } from './linux-file-attributes.js';
+import { preserveFileAttributes } from './file-attributes.js';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -83,7 +83,7 @@ function preserveMetadata(source: number, target: number, original: BigIntStats)
   if (process.platform !== 'win32' && (original.uid !== staged.uid || original.gid !== staged.gid)) {
     fchownSync(target, Number(original.uid), Number(original.gid));
   }
-  if (process.platform === 'linux') preserveLinuxAttributes(source, target);
+  if (process.platform === 'linux' || process.platform === 'darwin') preserveFileAttributes(source, target);
   fchmodSync(target, Number(mode));
   if (process.platform === 'win32') return;
   // chmod can succeed while silently clearing setgid.

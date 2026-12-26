@@ -123,9 +123,13 @@ export class PassageMarkup {
     return offsetsToRange(this.docOffset(start), end > start ? this.docEnd(end) : this.docOffset(start), this.doc.lineStarts);
   }
 
+  private get hasMarkupContent(): boolean {
+    return this.isMarkup && this.content.length > 0;
+  }
+
   /** The flat tokens and the malformed tags; none for a passage that is not markup. */
   get tokenization(): { tokens: Token[]; errors: MarkupError[] } {
-    return (this.cachedTokens ??= this.isMarkup ? tokenizeMarkupTolerant(this.content, { macros: this.doc.context.macros }) : { tokens: [], errors: [] });
+    return (this.cachedTokens ??= this.hasMarkupContent ? tokenizeMarkupTolerant(this.content, { macros: this.doc.context.macros }) : { tokens: [], errors: [] });
   }
 
   get tokens(): Token[] {
@@ -134,16 +138,16 @@ export class PassageMarkup {
 
   /** The tree of paired tokens, and what does not pair. */
   get pairing(): { nodes: PairedNode[]; errors: PairingError[] } {
-    return (this.cachedPairing ??= pairMarkup(this.tokens, {
+    return (this.cachedPairing ??= this.hasMarkupContent ? pairMarkup(this.tokens, {
       macros: this.doc.context.macros,
       isBlock: (name) => this.doc.context.isBlock(name),
       source: this.content,
-    }));
+    }) : { nodes: [], errors: [] });
   }
 
   /** What the markup runs and names, and where (see `passagePieces`). */
   get pieces(): Piece[] {
-    return (this.cachedPieces ??= this.isMarkup ? passagePieces(this.content, this.doc.context.macros) : []);
+    return (this.cachedPieces ??= this.hasMarkupContent ? passagePieces(this.content, this.doc.context.macros) : []);
   }
 
   /** Implicit `{link}` calls. Text-mode labels and attributes keep brackets literal. */
@@ -153,6 +157,7 @@ export class PassageMarkup {
 
   /** Contextual calls, excluding parent-owned clauses and widget registration heads. */
   get invocations(): readonly MacroToken[] {
+    if (!this.hasMarkupContent) return this.cachedInvocations ??= [];
     if (!this.cachedInvocations) {
       const macros = this.doc.context.macros;
       // A user-defined macro named widget executes registration-shaped heads
@@ -160,9 +165,9 @@ export class PassageMarkup {
       const customWidgetMacro = macros.find(macro => macro.name.toLowerCase() === 'widget')?.source === 'user';
       const definitions = customWidgetMacro ? [] : widgetDefinitions([{ ...this.passage, content: this.content }], macros);
       const registration = new Set(definitions.map(definition => definition.start));
-      this.cachedInvocations = this.isMarkup ? macroCalls(this.content, macros)
+      this.cachedInvocations = macroCalls(this.content, macros)
         .filter(call => call.kind === 'invocation' && !registration.has(call.token.start))
-        .map(call => call.token) : [];
+        .map(call => call.token);
     }
     return this.cachedInvocations;
   }

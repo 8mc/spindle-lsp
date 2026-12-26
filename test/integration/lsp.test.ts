@@ -3309,6 +3309,29 @@ describe('Integration: LSP server over stdio', () => {
   // Projects in other story formats (SugarCube, Harlowe, ...)
   // -----------------------------------------------------------------------
 
+  it.each([true, false])('honors code lens refresh support %s after cross-file edits (#593)', async refreshSupport => {
+    const start = ':: Start\n';
+    const other = ':: Other\n';
+    const dir = makeTempWorkspace({ 'Start.tw': start, 'Other.tw': other });
+    const startUri = uriFor(dir, 'Start.tw');
+    const otherUri = uriFor(dir, 'Other.tw');
+    const session = await startLsp(dir, {}, { workspace: { codeLens: { refreshSupport } } });
+    let refreshes = 0;
+    session.conn.onRequest('workspace/codeLens/refresh', () => { refreshes++; return null; });
+    await didOpen(session, startUri, start);
+    await didOpen(session, otherUri, other);
+    await session.waitForDiagnostics(otherUri, () => true);
+    const lenses = () => session.conn.sendRequest<CodeLens[]>('textDocument/codeLens', { textDocument: { uri: startUri } });
+    expect((await lenses()).map(lens => lens.command?.title)).toEqual(['0 references']);
+    const before = refreshes;
+    const mark = session.publishes.length;
+    await didChangeFull(session, otherUri, 2, other + '[[Start]]');
+    await didChangeFull(session, otherUri, 3, other + '[[Start]]\n');
+    await session.waitForDiagnostics(otherUri, () => true, mark);
+    expect((await lenses()).map(lens => lens.command?.title)).toEqual(['1 reference']);
+    expect(refreshes - before).toBe(refreshSupport ? 1 : 0);
+  });
+
   it('disables every feature while StoryData names another story format, live', async () => {
     const storyData = (format: string) =>
       `:: StoryData\n{\n\t"ifid": "D674C58C-DEFA-4F70-B7A2-27742230C0FC",\n\t"format": "${format}"\n}\n`;

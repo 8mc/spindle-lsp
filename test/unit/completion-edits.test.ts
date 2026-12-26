@@ -35,6 +35,14 @@ it.each(['', ']]'])('keeps bracket target edits on one line with closing text %j
 });
 
 describe('tooling-owned completion edit spans (#232, #238)', () => {
+  it.each(['.', '?.'])('keeps %s member edits on the cursor line (#591)', operator => {
+    const { doc, items } = complete(`{print $obj${operator}\nfo¦o}`);
+    expect(items.map(item => item.label)).not.toContain('first-name');
+    const edit = items.find(item => item.label === 'food')?.textEdit;
+    expect(edit).toBeDefined();
+    expect(TextDocument.applyEdits(doc, [edit as never])).toBe(`${prefix}{print $obj${operator}\nfood}`);
+  });
+
   it.each([
     [String.raw`{print $fo¦\u006f}`, '$foobar', '{print $foobar}'],
     [String.raw`{print $fo¦\u{6f}}`, '$foobar', '{print $foobar}'],
