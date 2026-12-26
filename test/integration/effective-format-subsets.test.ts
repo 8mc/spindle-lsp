@@ -1099,7 +1099,8 @@ it.skipIf(!['linux', 'darwin'].includes(process.platform))('preserves extended a
   writeFileSync(path, source);
   const darwin = process.platform === 'darwin';
   const hex = '004472616674ff';
-  const xattr = (...args: string[]) => spawnSync('/usr/bin/xattr', [...args, 'user.comment', path], { encoding: 'utf8' });
+  const xattr = (options: string, ...values: string[]) =>
+    spawnSync('/usr/bin/xattr', [options, 'user.comment', ...values, path], { encoding: 'utf8' });
   const set = darwin ? xattr('-wx', hex) : python(`try:
     os.setxattr(sys.argv[1], 'user.comment', bytes.fromhex('${hex}'))
 except OSError as error:
@@ -1107,7 +1108,8 @@ except OSError as error:
     if error.errno != errno.ENOTSUP:
         raise
     sys.exit(77)`);
-  if ((set.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' || set.status === 77) context.skip();
+  if (!darwin && ((set.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' || set.status === 77)) context.skip();
+  expect(set.error).toBeUndefined();
   expect(set.status, set.stderr).toBe(0);
   const expectFormattedWithAttribute = () => {
     expect(readFileSync(path, 'utf8')).toBe(':: Start\n');
