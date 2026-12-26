@@ -263,6 +263,9 @@ describe.skipIf(process.platform === 'win32')('regular project sources (#297)', 
           "Change to '{print}'",
           ...(['buffer', 'regular', 'symlink-regular'].includes(kind) ? [`Add 'prnit' to ${name}`] : []),
         ]);
+        if (kind === 'symlink-regular') {
+          expect(Object.keys(actions[1].edit!.changes!)).toEqual([pathToFileURL(join(directory, 'config-target')).href]);
+        }
         const symbols = await conn.sendRequest('workspace/symbol', { query: '' }) as Array<{ name: string }>;
         expect(symbols.map(symbol => symbol.name)).toEqual(['StoryVariables', 'Start']);
       })()]);

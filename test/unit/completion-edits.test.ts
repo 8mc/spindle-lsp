@@ -7,7 +7,7 @@ import { evaluate } from '../helpers/expression-oracle.js';
 
 const uri = 'file:///story.tw';
 const prefix = ':: StoryVariables\n$foo = "old"\n$foobar = "chosen"\n'
-  + '$obj = {foo:"old", food:"chosen", "$food":"chosen", "first-name":"chosen", "fóod":"chosen"}\n'
+  + '$obj = {foo:"old", food:"chosen", "$food":"chosen", "first-name":"chosen", "fóod":"chosen", "a]]b":"chosen", "a[[b":"chosen"}\n'
   + ':: StoryTransients\n%count = 2\n%agent = {foo:"old", food:"chosen", "first-name":"chosen"}\n'
   + ':: Start\n{set _hello = 1}{set @local = 1}\n';
 const workspaces: WorkspaceModel[] = [];
@@ -82,6 +82,17 @@ describe('tooling-owned completion edit spans (#232, #238)', () => {
       expect(piece?.kind).toBe('code');
       if (piece?.kind === 'code') expect(evaluate(piece.code, { obj: { 'first-name': 'chosen' } })).toBe('chosen');
     }
+  });
+
+  it.each(['a]]b', 'a[[b'])('preserves the field %s inside a bracket link (#586)', field => {
+    const { ws, doc, items } = complete('[[{print $obj?.fo¦o}->Start]]');
+    const item = items.find(item => item.label === field);
+    expect(item?.textEdit).toBeDefined();
+    ws.documents.update(uri, TextDocument.applyEdits(doc, [item!.textEdit as never]));
+    expect(computeDiagnostics(uri, ws)).toEqual([]);
+    const piece = ws.markup.get(uri)!.passages.at(-1)!.pieces.find(piece => piece.kind === 'code' && piece.code.includes('$obj'));
+    if (piece?.kind !== 'code') throw new Error('Expected executable code in the link label');
+    expect(evaluate(piece.code, { obj: { [field]: 'chosen' } })).toBe('chosen');
   });
 
   it.each([

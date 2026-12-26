@@ -276,6 +276,25 @@ it('reports missing compiler inputs for empty directory and glob selections (#55
   });
 });
 
+it('expands batch globs written with native path separators (#589)', async () => {
+  mkdirSync(join(directory, 'stories'));
+  const story = 'stories/scene.tw';
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources: [story] }));
+  const pattern = join('stories', '*.tw');
+  const missing = cli('check', '--format=json', pattern);
+  expect(missing.status).toBe(2);
+  expect(missing.stderr).toContain('scene.tw');
+
+  writeFileSync(join(directory, story), ':: StoryVariables\n::  Start\n{unrecognizedMacro}\n');
+  expect(cli('check', '--format=json', pattern).stdout).toContain('SP100');
+  expect(cli('format', '--check', pattern).stdout).toContain(join('stories', 'scene.tw'));
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: pattern } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result.content)).toContain('SP100');
+  });
+});
+
 it('checks invoking compiler inputs under a nested project marker while respecting discovery exclusions (#558)', () => {
   mkdirSync(join(directory, 'nested'));
   mkdirSync(join(directory, 'node_modules'));

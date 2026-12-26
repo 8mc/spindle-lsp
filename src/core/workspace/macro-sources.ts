@@ -12,6 +12,8 @@ import { COMPILER_CONFIG_FILENAME, isTweeFile, TWEE_SOURCE_GLOB, usesTwee2, type
 
 export { isTweeFile };
 
+export const projectGlobOptions = { magicalBraces: true, windowsPathsNoEscape: sep === '\\' };
+
 export function isTweeLanguage(languageId: string | undefined): boolean {
   return languageId === 'twee' || languageId === 'twee3';
 }
@@ -106,6 +108,7 @@ export async function findProjectFiles(root: string, pattern: string): Promise<s
   const excluded = (p: Path): boolean => isExcludedProjectFile(p.fullpath(), root)
     || !canDiscoverProjectPath(p.fullpath(), root);
   const files = await glob(pattern, {
+    ...projectGlobOptions,
     cwd: root,
     absolute: true,
     nodir: true,
