@@ -69,15 +69,8 @@ function matchesPatterns(file: string, patterns: unknown, excludedPatterns: unkn
     .filter((pattern): pattern is string => typeof pattern === 'string' && pattern.length > 0);
   return (Array.isArray(patterns) ? patterns : [patterns]).some(pattern => {
     if (typeof pattern !== 'string' || !pattern) return false;
-    const matchBase = !pattern.includes('/');
-    const options = { basename: matchBase, dot: true };
-    return picomatch(pattern, options)(file) && !excluded.some(exclude => {
-      const matcher = picomatch(exclude, options, true);
-      const matches = matcher(file);
-      if (!matchBase || !exclude.includes('/') || exclude.startsWith('./')) return matches;
-      // Unprefixed directory exclusions also match relative to the config.
-      const matchesPath = picomatch(exclude, { dot: true })(file);
-      return matcher.state.negated ? matches && matchesPath : matches || matchesPath;
-    });
+    // Prettier uses the include's basename mode for its exclusions as well.
+    const options = { basename: !pattern.includes('/'), dot: true };
+    return picomatch(pattern, options)(file) && !excluded.some(exclude => picomatch(exclude, options)(file));
   });
 }

@@ -92,15 +92,19 @@ export function getCompletions(
       },
     }, context.goal);
     if (!root) return [];
+    const inLinkLabel = context.containers?.some(container => container.kind === 'link-label');
     return getDotPathCompletions(root.sigil, root.name, workspace).map(item => {
       const isIdentifier = /^[A-Za-z_$][\w$]*$/.test(item.label);
       const start = codeOffset(isIdentifier ? identifier.start : identifier.dotStart!);
       const optional = context.code.slice(identifier.dotStart, identifier.start).startsWith('?.') ? '?.' : '';
+      let field = JSON.stringify(item.label);
+      // The markup tokenizer sees bracket delimiters before the JS string is decoded.
+      if (inLinkLabel) field = field.replaceAll('[', '\\u005b').replaceAll(']', '\\u005d');
       return {
         ...item,
         textEdit: {
           range: passage.range(start, end),
-          newText: encodeCompletion(isIdentifier ? item.label : `${optional}[${JSON.stringify(item.label)}]`, context.containers),
+          newText: encodeCompletion(isIdentifier ? item.label : `${optional}[${field}]`, context.containers),
         },
       };
     });

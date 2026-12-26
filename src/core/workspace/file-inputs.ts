@@ -2,12 +2,10 @@ import { realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
 import { Minimatch } from 'minimatch';
-import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin } from './macro-sources.js';
+import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin, projectGlobOptions } from './macro-sources.js';
 import { COMPILER_CONFIG_FILENAME, compilerFormatError, isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
-
-const globOptions = { magicalBraces: true, windowsPathsNoEscape: sep === '\\' };
 
 interface FileSelection {
   files: string[];
@@ -28,8 +26,8 @@ export async function resolveFiles(
 }
 
 async function discoverSelection(pattern: string, cwd: string, includeHtml: boolean): Promise<FileSelection> {
-  const magic = hasMagic(pattern, globOptions);
-  const unescaped = magic ? pattern : unescape(pattern, globOptions);
+  const magic = hasMagic(pattern, projectGlobOptions);
+  const unescaped = magic ? pattern : unescape(pattern, projectGlobOptions);
   const literalPaths = new Set([pattern, unescaped]);
   for (const path of literalPaths) {
     const literal = resolve(cwd, path);
@@ -228,10 +226,10 @@ async function verifyEmptySelection(
     prefixes.add(directory);
     matches = matchesDirectory = path => isWithin(path, directory);
   } else if (selection.glob) {
-    const spelling = globOptions.windowsPathsNoEscape ? selection.glob.replaceAll('\\', '/') : selection.glob;
+    const spelling = projectGlobOptions.windowsPathsNoEscape ? selection.glob.replaceAll('\\', '/') : selection.glob;
     const pattern = spelling.replace(/^(?:\.\/)+/, '');
     const absolute = isAbsolute(pattern);
-    const matcher = new Minimatch(pattern, { ...globOptions, dot: true, nonegate: true, nocomment: true, optimizationLevel: 2 });
+    const matcher = new Minimatch(pattern, { ...projectGlobOptions, dot: true, nonegate: true, nocomment: true, optimizationLevel: 2 });
     const candidate = (path: string) => (absolute ? path : relative(cwd, path)).split(sep).join('/');
     for (const parts of matcher.set) {
       const magic = parts.findIndex(part => typeof part !== 'string');

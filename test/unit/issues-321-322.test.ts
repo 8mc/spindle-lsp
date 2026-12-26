@@ -79,12 +79,12 @@ it.each([128, 256])('shares document lookup across %i separate passages (#321)',
   expect(computeDiagnostics(uri, model)).toEqual([]);
 });
 
-function handlers(model: WorkspaceModel, versioned = true, canApplyEdit = true) {
+function handlers(model: WorkspaceModel, versioned = true, canApplyEdit = true, isCurrentEditTarget?: () => boolean) {
   let actions!: (params: CodeActionParams) => CodeAction[];
   let execute!: (params: ExecuteCommandParams) => Promise<unknown>;
   const applyEdit = vi.fn(async (_edit: WorkspaceEdit) => ({ applied: true }));
   codeActionsPlugin.initialize({
-    workspace: model, config: {}, canApplyEdit,
+    workspace: model, config: {}, canApplyEdit, isCurrentEditTarget,
     ...(versioned ? { documentVersion: () => 3 } : {}),
     connection: {
       onCodeAction(callback: typeof actions) { actions = callback; },
@@ -95,10 +95,10 @@ function handlers(model: WorkspaceModel, versioned = true, canApplyEdit = true) 
   return { actions, execute, applyEdit };
 }
 
-function deferredFixture(versioned = true) {
+function deferredFixture(versioned = true, isCurrentEditTarget?: () => boolean) {
   const source = ':: StoryVariables\n:: Target\nHi\n:: Start\n' + '[[Targte]]'.repeat(800);
   const model = workspace(source);
-  const plugin = handlers(model, versioned);
+  const plugin = handlers(model, versioned, true, isCurrentEditTarget);
   const diagnostics = computeDiagnostics(uri, model).map(d => ({ ...d, severity: 1 }));
   const actions = plugin.actions({
     textDocument: { uri }, context: { diagnostics }, range: diagnostics.at(-1)!.range,
@@ -131,6 +131,15 @@ it('applies a deferred fix for clients without versioned-edit support (#321)', a
   expect(edit.documentChanges).toBeUndefined();
   const rewritten = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 0, source), edit.changes![uri]);
   expect(rewritten).toBe(source.slice(0, -10) + '[[Target]]');
+});
+
+it('rejects a deferred fix when its edit target changes after the action was offered (#588)', async () => {
+  const isCurrentEditTarget = vi.fn(() => true);
+  const { plugin, command } = deferredFixture(true, isCurrentEditTarget);
+  isCurrentEditTarget.mockReturnValue(false);
+  await plugin.execute(command);
+  expect(isCurrentEditTarget).toHaveBeenLastCalledWith(uri);
+  expect(plugin.applyEdit).not.toHaveBeenCalled();
 });
 
 it.each(['moved', 'data', 'suggestion', 'closed'])('rejects a deferred fix after its %s state changes (#321)', async change => {

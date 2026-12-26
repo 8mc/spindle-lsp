@@ -1,4 +1,5 @@
 import { createRequire as createCompilerRequire } from 'node:module';
+import { realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument, isAlias, isMap, isScalar, stringify as stringifyYaml } from 'yaml';
@@ -197,7 +198,7 @@ function prepareMacroConfig(
   const configPath = existingPath ?? join(root, DEFAULT_CONFIG_FILENAME);
   const diskUri = pathToFileURL(configPath).href;
   const editor = options.openDocument?.(diskUri);
-  const configUri = editor?.uri ?? diskUri;
+  let configUri = editor?.uri ?? diskUri;
   const action = (macroName: string) => ({
     title: `Add '${macroName}' to ${basename(configPath)}`,
     kind: 'quickfix',
@@ -221,7 +222,10 @@ function prepareMacroConfig(
 
   if (text === undefined && existingPath) {
     try {
-      text = readRegularFile(existingPath);
+      // Pin a closed config's edit to the file read for its ranges.
+      const target = realpathSync.native(existingPath);
+      text = readRegularFile(target);
+      configUri = pathToFileURL(target).href;
     } catch {
       return null;
     }
@@ -624,6 +628,7 @@ export const codeActionsPlugin: SpindlePlugin = {
     executeCommandProvider: { commands: [APPLY_CODE_ACTION] },
   },
   initialize(ctx: PluginContext) {
+    const isCurrentTarget = ctx.isCurrentEditTarget ?? (() => true);
     ctx.connection.onExecuteCommand(async params => {
       if (params.command !== APPLY_CODE_ACTION || !ctx.canApplyEdit) return null;
       const [uri, diagnostic, title] = params.arguments ?? [];
@@ -632,12 +637,14 @@ export const codeActionsPlugin: SpindlePlugin = {
       const action = computeCodeActions(uri, [diagnostic], ctx.workspace, {
         passageEditBudget: Infinity,
       }).find(action => action.title === title && !action.deferred);
-      if (action) {
+      if (action?.edits.every(edit => isCurrentTarget(edit.uri))) {
         await ctx.connection.workspace.applyEdit(codeActionEdit(action, ctx.documentVersion));
       }
       return null;
     });
     ctx.connection.onCodeAction((params) => {
+      const { uri } = params.textDocument;
+      if (!isCurrentTarget(uri)) return [];
       // Convert LSP diagnostics back to our Diagnostic type
       const originals = new Map<SpindleDiagnostic, typeof params.context.diagnostics[number]>();
       const diagnostics: SpindleDiagnostic[] = params.context.diagnostics
@@ -663,7 +670,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         });
 
       const actions = computeCodeActions(
-        params.textDocument.uri,
+        uri,
         diagnostics,
         ctx.workspace,
         {
@@ -674,12 +681,18 @@ export const codeActionsPlugin: SpindlePlugin = {
         },
       );
 
-      return actions.filter(a => !a.createFile || ctx.canCreateFile).map(a => ({
+      const currentTargets = new Map([[uri, true]]);
+      const canEdit = ({ uri }: CodeAction['edits'][number]) => {
+        const current = currentTargets.get(uri) ?? isCurrentTarget(uri);
+        currentTargets.set(uri, current);
+        return current;
+      };
+      return actions.filter(a => (!a.createFile || ctx.canCreateFile) && a.edits.every(canEdit)).map(a => ({
         title: a.title,
         kind: a.kind,
         diagnostics: a.diagnostics?.map(d => originals.get(d)!) ?? [],
         ...(a.deferred ? {
-          command: { title: a.title, command: APPLY_CODE_ACTION, arguments: [params.textDocument.uri, a.diagnostics![0], a.title] },
+          command: { title: a.title, command: APPLY_CODE_ACTION, arguments: [uri, a.diagnostics![0], a.title] },
         } : { edit: codeActionEdit(a, ctx.documentVersion) }),
       }));
     });

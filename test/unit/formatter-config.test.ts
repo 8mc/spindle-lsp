@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveConfig } from 'prettier';
 import { formatDocument } from '../../src/plugins/format.js';
 
 let directory: string;
@@ -123,13 +124,17 @@ describe('formatter host trust (#128)', () => {
     ['*.tw', '*.tw', false],
     ['stories/*.tw', '*.tw', true],
     ['stories/*.tw', 'stories/*.tw', false],
-    ['*.tw', 'stories/*.tw', false],
-    ['*.tw', '!stories/scene.tw', true],
-  ] as const)('applies files=%s and excludeFiles=%s to stories/scene.tw', async (files, excludeFiles, matches) => {
+    ['*.tw', 'stories/*.tw', true],
+    ['*.tw', 'stories/**', true],
+    ['*.tw', '!stories/scene.tw', false],
+  ] as const)('matches Prettier for files=%s and excludeFiles=%s (#587)', async (files, excludeFiles, matches) => {
     writeFileSync(join(directory, '.prettierrc.json'), JSON.stringify({
       overrides: [{ files, excludeFiles, options: { singleQuote: true } }],
     }));
-    const output = await formatDocument(source, { filePath: join(directory, 'stories', 'scene.tw') });
+    const filePath = join(directory, 'stories', 'scene.tw');
+    const config = await resolveConfig(filePath, { useCache: false });
+    expect(config?.singleQuote === true).toBe(matches);
+    const output = await formatDocument(source, { filePath });
     expect(output).toContain(matches ? "const x = 'hello';" : 'const x = "hello";');
   });
 

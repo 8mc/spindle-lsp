@@ -2422,6 +2422,34 @@ describe('Integration: LSP server over stdio', () => {
     await expect(rename(chapter)).rejects.toThrow(/source path.*changed/);
   });
 
+  it('rejects a cross-file quick fix targeting a retargeted editor alias (#588)', async () => {
+    const variables = ':: StoryVariables\n$known = 1\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","vars.tw"]}',
+      'story.tw': ':: Start\n{print $missing}\n',
+      'old.txt': variables,
+      'new.txt': ':: Other\n',
+    });
+    const path = join(dir, 'vars.tw');
+    symlinkSync('old.txt', path);
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges: true } } });
+    const alias = pathToFileURL(path).href;
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, alias, variables);
+    const diagnostics = (await session.waitForDiagnostics(uri, hasCode('SP200'))).filter(d => d.code === 'SP200');
+    const actions = () => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+    });
+    expect(await actions()).toContainEqual(expect.objectContaining({
+      title: "Declare '$missing' in StoryVariables",
+      edit: { documentChanges: [expect.objectContaining({ textDocument: { uri: alias, version: 1 } })] },
+    }));
+
+    unlinkSync(path);
+    symlinkSync('new.txt', path);
+    expect(await actions()).toEqual([]);
+  });
+
   it('keeps a compiler-omitted replacement available only as a source symbol (#584)', async () => {
     const story = ':: Start\n[[Hall]]\n:: Hall\nEarlier text\n:: Hall [Twine.private]\nPrivate text\n';
     const dir = makeTempWorkspace({ 'story.tw': story });
