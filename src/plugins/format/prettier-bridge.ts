@@ -66,15 +66,18 @@ async function loadDataConfig(p: Prettier, target: string): Promise<object | nul
 
 function matchesPatterns(file: string, patterns: unknown, excludedPatterns: unknown): boolean {
   const excluded = (Array.isArray(excludedPatterns) ? excludedPatterns : [excludedPatterns])
-    .filter((pattern): pattern is string => typeof pattern === 'string');
+    .filter((pattern): pattern is string => typeof pattern === 'string' && pattern.length > 0);
   return (Array.isArray(patterns) ? patterns : [patterns]).some(pattern => {
-    if (typeof pattern !== 'string') return false;
+    if (typeof pattern !== 'string' || !pattern) return false;
     const matchBase = !pattern.includes('/');
-    return picomatch.isMatch(file, pattern, { basename: matchBase, dot: true })
-      && !excluded.some(exclude => picomatch.isMatch(file, exclude, {
-        // An unprefixed directory exclusion is relative to the config directory.
-        basename: matchBase && (!exclude.includes('/') || exclude.startsWith('./')),
-        dot: true,
-      }));
+    const options = { basename: matchBase, dot: true };
+    return picomatch(pattern, options)(file) && !excluded.some(exclude => {
+      const matcher = picomatch(exclude, options, true);
+      const matches = matcher(file);
+      if (!matchBase || !exclude.includes('/') || exclude.startsWith('./')) return matches;
+      // Unprefixed directory exclusions also match relative to the config.
+      const matchesPath = picomatch(exclude, { dot: true })(file);
+      return matcher.state.negated ? matches && matchesPath : matches || matchesPath;
+    });
   });
 }
