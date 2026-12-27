@@ -258,22 +258,31 @@ export function startServer(args: string[]): void {
     }
 
     const refresh = params.capabilities.workspace;
-    if (refresh?.codeLens?.refreshSupport && activePlugins.some(plugin => plugin.id === 'code-lens')) {
+    const refreshMarkup = [
+      refresh?.semanticTokens?.refreshSupport && 'workspace/semanticTokens/refresh',
+      refresh?.inlayHint?.refreshSupport && 'workspace/inlayHint/refresh',
+    ].filter((method): method is string => typeof method === 'string');
+    const refreshLenses = refresh?.codeLens?.refreshSupport && activePlugins.some(plugin => plugin.id === 'code-lens');
+    if (refreshMarkup.length || refreshLenses) {
       let previouslyEnabled: boolean | undefined;
       workspace.on('modelReady', () => {
         const enabled = !scanError && workspace.isSpindleProject();
-        // Lenses depend on the whole model. Refresh after a batch of changes,
-        // including when the story format switches and cached lenses must clear.
-        if (previouslyEnabled !== undefined && (enabled || previouslyEnabled)) {
-          void connection.sendRequest('workspace/codeLens/refresh').catch(() => { /* client disconnected or declined */ });
+        // Cached results can change after edits anywhere in the model. On the
+        // initial scan, clear markup if the default Spindle features switched off.
+        const requests = (previouslyEnabled === undefined ? !enabled : enabled || previouslyEnabled)
+          ? [...refreshMarkup] : [];
+        if (refreshLenses && previouslyEnabled !== undefined && (enabled || previouslyEnabled)) {
+          requests.push('workspace/codeLens/refresh');
+        }
+        for (const method of requests) {
+          void connection.sendRequest(method).catch(() => { /* client disconnected or declined */ });
         }
         previouslyEnabled = enabled;
       });
     }
     let spindle = workspace.isSpindleProject();
     workspace.on('storyFormatChanged', (format: StoryFormat) => {
-      // Log and refresh when the features switch on or off, not when only
-      // the name of another format changes
+      // Report changes to feature availability.
       if (format.isSpindle === spindle) return;
       spindle = format.isSpindle;
       if (format.isSpindle) {
@@ -282,15 +291,6 @@ export function startServer(args: string[]): void {
         console.error(`[spindle-lsp] story format "${format.name}" is not Spindle; language features disabled`);
       } else {
         console.error('[spindle-lsp] story format undetermined; language features disabled');
-      }
-      // Ask the client to re-request what it caches for open documents
-      // (diagnostics are republished by the diagnostics plugin)
-      const requests = [
-        refresh?.semanticTokens?.refreshSupport && 'workspace/semanticTokens/refresh',
-        refresh?.inlayHint?.refreshSupport && 'workspace/inlayHint/refresh',
-      ];
-      for (const method of requests) {
-        if (method) connection.sendRequest(method).catch(() => { /* not answered */ });
       }
     });
 

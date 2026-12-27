@@ -1260,7 +1260,7 @@ describe('Integration: LSP server over stdio', () => {
     expect(await format()).toEqual([expect.objectContaining({ newText: story.replace('::  ', ':: ') })]);
   });
 
-  it.each(['Spindle', 'SugarCube'])('keeps Markdown examples out of the %s story (#521)', async format => {
+  it.each(['Spindle', 'SugarCube'])('keeps Markdown examples and untitled StoryData out of the %s story (#521, #598)', async format => {
     const story = `:: StoryData\n{"format":"${format}"}\n::  Start\n`;
     const dir = makeTempWorkspace({
       'twee-ts.config.json': '{"sources":["story.tw"]}',
@@ -1280,11 +1280,35 @@ describe('Integration: LSP server over stdio', () => {
     expect(await formatting()).toEqual(expected);
     await didChangeFull(session, readme, 2, example.replace('Example', 'Edited'));
     expect(await formatting()).toEqual(expected);
+    const draft = 'untitled:Draft';
+    await didOpen(session, draft, ':: Draft\n');
     if (format === 'Spindle') {
-      await didOpen(session, 'untitled:Draft', ':: Draft\n');
       const symbols = await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' });
       expect(symbols.map(symbol => symbol.name).sort()).toEqual(['Draft', 'Start', 'StoryData']);
     }
+    await didChangeFull(session, draft, 2, `:: StoryData\n{"format":"${format === 'Spindle' ? 'SugarCube' : 'Spindle'}"}\n:: Draft\n`);
+    expect(await formatting()).toEqual(expected);
+    if (format === 'Spindle') {
+      const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+        textDocument: { uri }, position: { line: 2, character: 5 }, newName: 'Arrival',
+      });
+      expect(edit.changes?.[uri]).toContainEqual(expect.objectContaining({ newText: '"start":"Arrival",' }));
+      expect(edit.changes?.[draft]).toBeUndefined();
+    }
+  });
+
+  it('gates editor formatting when compiler-selected StoryData is UTF-16 (#601)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["meta.tw","story.tw"]}',
+      'story.tw': '::  Start\n',
+    });
+    writeFileSync(join(dir, 'meta.tw'), '\uFEFF:: StoryData\n{"format":"SugarCube"}\n', 'utf16le');
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    expect(await session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    })).toBeNull();
+    expect(session.errors.join('\n')).toContain('Cannot determine the story format');
   });
 
   it('counts references from effective HTML passages in passage lenses (#523)', async () => {
@@ -2724,9 +2748,11 @@ describe('Integration: LSP server over stdio', () => {
     const jsUri = uriFor(dir, 'macros.js');
     expect(await formatting(jsUri)).toEqual([]);
     expect(await formatting(jsUri, selection)).toEqual([]);
-    for (const uri of ['untitled:Untitled-1', uriFor(dir, 'associated.story')]) {
-      await didOpen(session, uri, story);
-      expect(await formatting(uri)).toEqual([expect.objectContaining({ newText: ':: Start\nHello\n:: Next\nLeave this\n' })]);
+    for (const language of ['twee', 'spindle']) {
+      for (const uri of [`untitled:${language}`, uriFor(dir, `associated-${language}.story`)]) {
+        await didOpen(session, uri, story, language);
+        expect(await formatting(uri)).toEqual([expect.objectContaining({ newText: ':: Start\nHello\n:: Next\nLeave this\n' })]);
+      }
     }
   });
 
@@ -3330,6 +3356,40 @@ describe('Integration: LSP server over stdio', () => {
     await session.waitForDiagnostics(otherUri, () => true, mark);
     expect((await lenses()).map(lens => lens.command?.title)).toEqual(['1 reference']);
     expect(refreshes - before).toBe(refreshSupport ? 1 : 0);
+  });
+
+  it.each([true, false])('honors markup refresh support %s after cross-file widget changes (#603)', async refreshSupport => {
+    const story = ':: Start\n{button "Run"}Running{/button}\n';
+    const library = ':: Library [widget]\n';
+    const dir = makeTempWorkspace({ 'story.tw': story, 'library.tw': library });
+    const storyUri = uriFor(dir, 'story.tw');
+    const libraryUri = uriFor(dir, 'library.tw');
+    const session = await startLsp(dir, {}, {
+      workspace: { semanticTokens: { refreshSupport }, inlayHint: { refreshSupport } },
+    });
+    const refreshes: string[] = [];
+    for (const method of ['workspace/semanticTokens/refresh', 'workspace/inlayHint/refresh']) {
+      session.conn.onRequest(method, () => { refreshes.push(method); return null; });
+    }
+    await didOpen(session, storyUri, story);
+    await didOpen(session, libraryUri, library);
+    await session.waitForDiagnostics(libraryUri, () => true);
+    const textDocument = { uri: storyUri };
+    const range = { start: { line: 0, character: 0 }, end: { line: 2, character: 0 } };
+    const hints = () => session.conn.sendRequest<InlayHint[]>('textDocument/inlayHint', { textDocument, range });
+    const tokens = () => session.conn.sendRequest<{ data: number[] }>('textDocument/semanticTokens/full', { textDocument });
+    expect(await hints()).toEqual([]);
+    const originalTokens = await tokens();
+    const before = refreshes.length;
+    const mark = session.publishes.length;
+    const widget = '{widget "button" @caption}{@children}{/widget}';
+    await didChangeFull(session, libraryUri, 2, library + widget);
+    await didChangeFull(session, libraryUri, 3, library + widget + '\n');
+    await session.waitForDiagnostics(libraryUri, () => true, mark);
+    expect((await hints()).map(hint => hint.label)).toEqual(['@caption:']);
+    expect(await tokens()).not.toEqual(originalTokens);
+    expect(refreshes.slice(before).sort()).toEqual(refreshSupport
+      ? ['workspace/inlayHint/refresh', 'workspace/semanticTokens/refresh'] : []);
   });
 
   it('disables every feature while StoryData names another story format, live', async () => {

@@ -6,10 +6,13 @@ import { readRegularFile } from './regular-files.js';
 export function readFormatContextSource(path: string, twee2Compat = false): string | undefined {
   let mayContainStoryData = true;
   try {
-    return readRegularFile(path, text => {
+    return readRegularFile(path, bytes => {
+      // Twee-ts accepts UTF-16 with a BOM, so these bytes can hide StoryData
+      // from the UTF-8 header check even in a modern Twee source.
+      const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe || bytes[0] === 0xfe && bytes[1] === 0xff;
       // Replacement decoding is only used to look for a StoryData header.
       // The rejected source is never indexed or passed to the formatter.
-      mayContainStoryData = twee2Compat || splitLines(text)
+      mayContainStoryData = utf16 || twee2Compat || splitLines(bytes.toString('utf8'))
         .some((line, index) => parsePassageHeader(line, index)?.name === 'StoryData');
     });
   } catch (error) {

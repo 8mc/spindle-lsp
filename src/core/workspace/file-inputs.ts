@@ -142,7 +142,8 @@ export async function resolveInputTargets(
         .filter(([path, kind]) => kind === 'story' && (!tweeOnly
           || (isWithin(path, root) && isWithin(compilerProject.sourcePaths?.get(path) ?? path, root))))
         .map(([path]) => path)
-      : (await findProjectFiles(root, TWEE_SOURCE_GLOB)).filter(path => findProjectRoot(dirname(path), root) === root);
+      : (await findProjectFiles(root, TWEE_SOURCE_GLOB))
+        .filter(path => path !== compilerProject?.output && findProjectRoot(dirname(path), root) === root);
     const selected = new Map(stories.map(path => [path, compilerProject?.sourcePaths?.get(path) ?? path]));
     if (!tweeOnly && selected.size === 0) {
       for (const [path, source] of compilerProject?.sourcePaths ?? []) {
@@ -173,10 +174,23 @@ export async function resolveInputTargets(
     return isCompilerHtmlSource(await loadCompiler(root), file);
   };
   const select = tweeOnly ? undefined : includeHtml;
+  const discoveredOutput = async (path: string) => {
+    const file = realpathSync.native(path);
+    const root = findProjectRoot(dirname(file), invokingRoot);
+    // Project selection reports configuration errors for the retained files.
+    const project = await loadCompiler(root).catch(() => undefined);
+    if (project?.output === file) return true;
+    // A different project may explicitly use a generated file as a source.
+    if (root === invokingRoot || project?.sources?.has(file) || isCompilerHtmlSource(project, file)) return false;
+    const invokingProject = await loadCompiler(invokingRoot).catch(() => undefined);
+    return invokingProject?.output === file;
+  };
   const selections = await Promise.all(patterns.map(async pattern => {
     const selection = await discoverSelection(pattern, cwd, select !== undefined);
     const files = await filterDiscoveredFiles(selection, tweeOnly, select);
-    return { ...selection, files };
+    if (!selection.directory && !selection.glob) return { ...selection, files };
+    const outputs = await Promise.all(files.map(discoveredOutput));
+    return { ...selection, files: files.filter((_, index) => !outputs[index]) };
   }));
   for (const selection of selections) {
     if (selection.files.length === 0) await verifyEmptySelection(selection, realCwd, invokingRoot, loadCompiler);
@@ -195,8 +209,9 @@ export async function resolveInputTargets(
       throw new Error(`Expected a .tw or .twee file: ${path}`);
     }
     const previous = targets.get(target);
+    const preferLegacy = previous && usesTwee2(path) && !usesTwee2(previous);
     if (kind) {
-      if (!previous) targets.set(target, path);
+      if (!previous || (tweeOnly && preferLegacy)) targets.set(target, path);
       continue;
     }
     const previousType = previous && sourceType(previous);
@@ -209,7 +224,7 @@ export async function resolveInputTargets(
       throw new Error(`Conflicting story and macro source paths for the same file: ${path}, ${conflict}`);
     }
     // A legacy spelling opts the target into Twee 2 when the compiler has no role for it.
-    if (!previous || (!previousType && type) || (usesTwee2(path) && !usesTwee2(previous))) targets.set(target, path);
+    if (!previous || (!previousType && type) || preferLegacy) targets.set(target, path);
   }
   return { selected: targets, project };
 }

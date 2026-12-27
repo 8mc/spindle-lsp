@@ -49,7 +49,7 @@ const byName = new WeakMap<DocumentMarkup, Map<string, PassageRef[]>>();
 const dialogBodies = new WeakMap<MarkupContext, boolean>();
 
 /** The passage names written out in a passage, in source order, labels and attribute values included. */
-function passageRefs(passage: PassageMarkup): readonly PassageRef[] {
+export function passageRefs(passage: PassageMarkup): readonly PassageRef[] {
   let refs = kept.get(passage);
   if (!refs) {
     refs = readRefs(passage);

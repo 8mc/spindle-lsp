@@ -288,6 +288,11 @@ export class WorkspaceModel extends EventEmitter {
     return this.compilerSources?.get(this.diskUri(uri)) === 'story';
   }
 
+  /** Draft buffers can supply passages without supplying project metadata. */
+  includesStoryData(uri: string): boolean {
+    return !this.compilerSources || this.isCompilerStorySource(uri);
+  }
+
   isCompilerHtmlSource(uri: string): boolean {
     const disk = this.diskUri(uri);
     return !!this.compilerProject?.sourcePaths && disk.startsWith('file:')
@@ -310,7 +315,9 @@ export class WorkspaceModel extends EventEmitter {
 
   isLegacyFormatSource(uri: string): boolean {
     const disk = this.diskUri(uri);
-    return this.usesTwee2(uri) || (disk.startsWith('file:') && usesTwee2(fileURLToPath(disk)));
+    return this.usesTwee2(uri)
+      || usesTwee2(this.sourcePaths?.get(uri) ?? this.formattingPath(uri))
+      || (disk.startsWith('file:') && usesTwee2(fileURLToPath(disk)));
   }
 
   /** Share one allocation between diagnostics and requests for this revision. */
@@ -404,7 +411,8 @@ export class WorkspaceModel extends EventEmitter {
         && (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script');
       const imported = this.importedSources.get(uri);
       return {
-        authored: this.passages.getPassagesInDocument(uri),
+        authored: this.passages.getPassagesInDocument(uri)
+          .filter(passage => passage.name !== 'StoryData' || this.includesStoryData(uri)),
         scriptUri: script ? uri : undefined,
         imported: imported && { uri, passages: imported },
       };
@@ -521,8 +529,9 @@ export class WorkspaceModel extends EventEmitter {
     const override = this.compilerProject?.format;
     if (override) return override.isTwine2 ? resolveStoryFormat([override.name]) : { name: override.name, isSpindle: false };
     const imported = this.getEffectiveImportedStoryData();
+    const authored = this.getEffectiveAuthoredPassage('StoryData');
     return resolveStoryFormat(imported !== undefined ? [readStoryDataFormat(imported)] : storyDataFormats(
-      this.passages.getAllPassages(), uri => this.documents.getText(uri),
+      authored ? [authored] : [], uri => this.documents.getText(uri),
     ));
   }
 
@@ -593,8 +602,9 @@ export class WorkspaceModel extends EventEmitter {
     // The target version only decides whether to warn
     const override = this.compilerProject?.format;
     const imported = this.getEffectiveImportedStoryData();
+    const authored = this.getEffectiveAuthoredPassage('StoryData');
     const version = override ? override.version : imported !== undefined ? readStoryDataFormatVersion(imported)
-      : storyDataFormatVersion(this.passages.getAllPassages(), uri => this.documents.getText(uri));
+      : storyDataFormatVersion(authored ? [authored] : [], uri => this.documents.getText(uri));
     this._target = resolveSpindleTarget(this.installedVersion, version);
 
     // Declarations use the indexed passage body, including compact boundaries.

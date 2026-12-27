@@ -81,6 +81,71 @@ it('uses compiler-selected Twee context and resolves script aliases without rewr
   });
 });
 
+it('excludes configured Twee output from directory and glob selections (#597)', async () => {
+  mkdirSync(join(directory, 'src'));
+  const source = '::  Start\n';
+  const generated = '::  OldStart\n';
+  writeFileSync(join(directory, 'src/story.tw'), source);
+  writeFileSync(join(directory, 'compiled.twee'), generated);
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["src"],"output":"compiled.twee"}');
+  expect(cli('check', '.')).toMatchObject({ status: 0 });
+  const pattern = '**/*.{tw,twee}';
+  expect(await checkFormatting(pattern, directory)).toEqual({
+    needsFormatting: [join('src', 'story.tw')], alreadyFormatted: [],
+  });
+  expect(cli('format', pattern)).toMatchObject({ status: 0 });
+  expect(readFileSync(join(directory, 'src/story.tw'), 'utf8')).toBe(':: Start\n');
+  expect(readFileSync(join(directory, 'compiled.twee'), 'utf8')).toBe(generated);
+  expect(await checkFormatting('compiled.twee', directory)).toMatchObject({ needsFormatting: ['compiled.twee'] });
+});
+
+it('keeps compiler-selected sources in a separate project even when they serve as invoking project output (#597)', async () => {
+  mkdirSync(join(directory, 'consumer'));
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n');
+  writeFileSync(join(directory, 'consumer/story.tw'), '::  Start\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw"],"output":"consumer/story.tw"}');
+  writeFileSync(join(directory, 'consumer/twee-ts.config.json'), '{"sources":["story.tw"]}');
+  for (const selection of ['consumer', 'consumer/*.tw']) {
+    expect(await checkFormatting(selection, directory)).toEqual({
+      needsFormatting: [join('consumer', 'story.tw')], alreadyFormatted: [],
+    });
+  }
+});
+
+it('excludes generated StoryData from batch context when the config leaves sources implicit (#597)', async () => {
+  const story = '::  Start\n';
+  const generated = metadata('SugarCube');
+  writeFileSync(join(directory, 'story.tw'), story);
+  writeFileSync(join(directory, 'compiled.twee'), generated);
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"output":"compiled.twee"}');
+  for (const selection of [[], ['.'], ['*.tw*']]) {
+    const result = cli('format', '--check', ...selection);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain('1 file would be reformatted');
+    expect(result.stdout).toContain('story.tw');
+  }
+  expect(await formatFiles('.', directory)).toMatchObject({ formatted: 1 });
+  expect(readFileSync(join(directory, 'compiled.twee'), 'utf8')).toBe(generated);
+});
+
+it.each(['utf16le', 'utf16be'])('blocks writes when compiler StoryData is %s (#601)', async encoding => {
+  const story = '::  Start\n';
+  writeFileSync(join(directory, 'story.tw'), story);
+  const meta = Buffer.from('\uFEFF:: StoryTitle\nStory\n\n:: StoryData\n'
+    + '{"ifid":"D674C58C-DEFA-4F70-B7A2-27742230C0FC","format":"SugarCube"}\n', 'utf16le');
+  writeFileSync(join(directory, 'meta.tw'), encoding === 'utf16be' ? meta.swap16() : meta);
+  const sources = ['meta.tw', 'story.tw'];
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources }));
+  const compiled = await compile({ sources: sources.map(path => join(directory, path)), outputMode: 'twee3' });
+  expect(compiled.story.twine2.format).toBe('SugarCube');
+  for (const args of [['--check'], []]) {
+    const result = cli('format', ...args, 'story.tw');
+    expect(result.status).toBe(2);
+    expect(result.stderr).toMatch(/Cannot determine the story format: .*meta\.tw/);
+    expect(readFileSync(join(directory, 'story.tw'), 'utf8')).toBe(story);
+  }
+});
+
 it.each(['SugarCube', 'Spindle'])('gates edits using the compiler-selected %s format (#477)', async name => {
   const formats = join(directory, 'formats');
   const folder = join(formats, 'pinned');
@@ -836,6 +901,23 @@ it('validates only effective imported HTML markup, including HTML-only stories (
   expect(replaced.status, replaced.stdout).toBe(0);
 });
 
+it('reports runtime link warnings in compiler-selected HTML (#600)', () => {
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.html"]}');
+  writeFileSync(join(directory, 'story.html'), '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+    + '<tw-passagedata pid="1" name="Start">[[Go-&gt;T{$n}]] [[Go-&gt;Line\nbreak]]</tw-passagedata>'
+    + '<tw-passagedata pid="2" name="StoryVariables">$n = 1</tw-passagedata>'
+    + '<tw-passagedata pid="3" name="T{$n}">Here.</tw-passagedata></tw-storydata>');
+  const result = cli('check', '--format=json');
+  expect(result.status, result.stderr).toBe(0);
+  const [{ uri, diagnostics }] = JSON.parse(result.stdout).files;
+  expect(uri).toBe(pathToFileURL(join(directory, 'story.html')).href);
+  for (const code of ['SP304', 'SP305']) {
+    expect(diagnostics.filter((item: { code: string }) => item.code === code)).toEqual([
+      expect.objectContaining({ message: expect.stringMatching(/Start in .*story\.html:/) }),
+    ]);
+  }
+});
+
 it('reports an invalid configured entry in either side of a selected batch (#534)', async () => {
   writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","entry.tw"],"startPassage":"Lobby"}');
   writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Start\n');
@@ -1215,6 +1297,26 @@ it('protects a modern target explicitly selected through a Twee 2 alias in eithe
       expect(readFileSync(target, 'utf8')).toBe(source);
     }
   }
+});
+
+it('protects compiler-selected modern targets passed through a Twee 2 alias (#602)', async () => {
+  const source = '::  Start\n';
+  const target = join(directory, 'story.tw');
+  writeFileSync(target, source);
+  symlinkSync('story.tw', join(directory, 'legacy.tw2'));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw"]}');
+  for (const paths of [['legacy.tw2'], ['story.tw', 'legacy.tw2'], ['legacy.tw2', 'story.tw']]) {
+    for (const options of [['--check'], []]) {
+      const result = cli('format', ...options, ...paths);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toContain('Skipped Twee 2 sources');
+      expect(readFileSync(target, 'utf8')).toBe(source);
+    }
+  }
+  expect(await formatFiles('legacy.tw2', directory)).toMatchObject({
+    formatted: 0, skipped: expect.stringContaining('Twee 2'),
+  });
+  expect(readFileSync(target, 'utf8')).toBe(source);
 });
 
 it('checks the target project for an explicit Twee alias (#426)', async () => {
