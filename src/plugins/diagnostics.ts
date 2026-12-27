@@ -1364,6 +1364,7 @@ export const diagnosticsPlugin: SpindlePlugin = {
 
     const publishAll = () => {
       for (const uri of ctx.workspace.documents.getUris()) {
+        if (ctx.ownsDiagnostics?.(uri) === false) continue;
         if (ctx.workspace.isMacroSource(uri) && !publishedProblems.has(uri)) continue;
         const diagnostics = computeDiagnostics(uri, ctx.workspace).filter(isEnabled).map(toLspDiagnostic);
         if (diagnostics.length) publishedProblems.add(uri);
@@ -1383,7 +1384,7 @@ export const diagnosticsPlugin: SpindlePlugin = {
     // diagnostics so the editor drops stale problems.
     ctx.workspace.on('documentClosed', (uri: string) => {
       publishedProblems.delete(uri);
-      ctx.connection.sendDiagnostics({ uri, diagnostics: [] });
+      if (ctx.ownsDiagnostics?.(uri) !== false) ctx.connection.sendDiagnostics({ uri, diagnostics: [] });
     });
   },
 };

@@ -45,6 +45,8 @@ export interface PluginContext {
   documentLanguageId?(uri: string): string | undefined;
   /** Whether the path still resolves to the source represented in the index. */
   isCurrentEditTarget?(uri: string): boolean;
+  /** In a multi-project session, the editor's owning project publishes its diagnostics. */
+  ownsDiagnostics?(uri: string): boolean;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */
   documentVersion?(uri: string): number | null;
 }

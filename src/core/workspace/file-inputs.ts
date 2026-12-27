@@ -267,10 +267,11 @@ async function verifyEmptySelection(
   const configs = await Promise.all([...prefixes].map(prefix => findProjectFiles(prefix, `**/${COMPILER_CONFIG_FILENAME}`)));
   const nestedRoots = configs.flat().map(dirname).filter(matchesDirectory);
   for (const root of new Set([...roots, invokingRoot, ...nestedRoots])) {
-    // Incidental projects matter only if their known missing inputs match the selection.
+    // An empty selector still belongs to the project containing its search root.
     const project = await loadCompiler(root).catch(error => {
       if (roots.has(root)) throw error;
     });
+    if (roots.has(root) && project?.unresolvedFormat) throw compilerFormatError(project);
     for (const [path, error] of project?.formatErrors ?? []) {
       if (matches(path) && !isExcludedProjectFile(path, cwd) && canDiscoverProjectPath(path, cwd, true)) {
         throw error;
