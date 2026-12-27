@@ -23,7 +23,6 @@ describe('computeCodeLenses', () => {
       + ':: Start\n' + Array.from({ length: count }, (_, i) => `{w${i}}`).join('');
     const ws = createWorkspace({ name: 'test.tw', content });
     try {
-      computeCodeLenses(uri, ws);
       const heads = documentMacroHeads(ws.markup.get(uri)!);
       let headReads = 0;
       // The real cached heads are shared by each enumeration of this document.
@@ -36,6 +35,9 @@ describe('computeCodeLenses', () => {
       expect(lenses.filter(lens => lens.command.title === '1 usage')).toHaveLength(count);
       expect(headReads).toBeGreaterThanOrEqual(heads.length);
       expect(headReads).toBeLessThanOrEqual(heads.length * 2);
+      headReads = 0;
+      expect(computeCodeLenses(uri, ws)).toEqual(lenses);
+      expect(headReads).toBe(0);
     } finally {
       ws.dispose();
     }

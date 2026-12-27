@@ -293,6 +293,15 @@ export class WorkspaceModel extends EventEmitter {
     return !this.compilerSources || this.isCompilerStorySource(uri);
   }
 
+  isCompilerDraft(uri: string): boolean {
+    return this.compilerSources !== undefined && !uri.startsWith('file:');
+  }
+
+  /** File-backed compiler context and individual untitled buffers have separate edit scopes. */
+  sharesStoryScope(uri: string, other: string): boolean {
+    return uri === other || (!this.isCompilerDraft(uri) && !this.isCompilerDraft(other));
+  }
+
   isCompilerHtmlSource(uri: string): boolean {
     const disk = this.diskUri(uri);
     return !!this.compilerProject?.sourcePaths && disk.startsWith('file:')
@@ -390,7 +399,11 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   hasPassageName(name: string): boolean {
-    return this.passages.getPassage(name) !== undefined || this.getEffectiveImportedPassage(name) !== undefined
+    return this.passages.getPassage(name) !== undefined || this.hasCompilerPassageName(name);
+  }
+
+  hasCompilerPassageName(name: string): boolean {
+    return this.getEffectiveImportedPassage(name) !== undefined
       || (this.compilerProject?.compilerOwnedNames?.has(name) ?? false) || this.compilerMedia.some(passage => passage.name === name);
   }
 
@@ -411,7 +424,7 @@ export class WorkspaceModel extends EventEmitter {
         && (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script');
       const imported = this.importedSources.get(uri);
       return {
-        authored: this.passages.getPassagesInDocument(uri)
+        authored: this.isCompilerDraft(uri) ? [] : this.passages.getPassagesInDocument(uri)
           .filter(passage => passage.name !== 'StoryData' || this.includesStoryData(uri)),
         scriptUri: script ? uri : undefined,
         imported: imported && { uri, passages: imported },

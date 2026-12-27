@@ -56,13 +56,13 @@ it.each([128, 256])('bounds passage rename ownership work for %i flat and nested
   }
 });
 
-it.each([64, 128])('enumerates %i documents once per code-lens request, with live reference changes (#301)', count => {
+it.each([64, 128])('enumerates %i documents once per revision across code-lens requests, with live reference changes (#301, #608)', count => {
   const files = new Map([[uri, Array.from({ length: count }, (_, i) => `:: P${i}\n[[P${i}]]\n`).join('')]]);
   for (let i = 0; i < count; i++) files.set(`file:///q${i}.tw`, `:: Q${i}\n[[P${i}]] {goto "P${i}"}`);
   const duplicate = 'file:///duplicate.tw';
   files.set(duplicate, ':: P0\n[[P0]]');
   const model = workspace(files);
-  computeCodeLenses(uri, model);
+  for (const documentUri of files.keys()) model.markup.get(documentUri);
   const get = vi.spyOn(model.markup, 'get');
   const enumerate = vi.spyOn(model.documents, 'getUris');
   const lenses = computeCodeLenses(uri, model);
@@ -70,12 +70,22 @@ it.each([64, 128])('enumerates %i documents once per code-lens request, with liv
   expect(get.mock.calls.length).toBeLessThanOrEqual(files.size + 1);
   expect(enumerate).toHaveBeenCalledTimes(1);
   expect(computeCodeLenses(duplicate, model)[0].command.title).toBe('4 references');
+  for (const documentUri of files.keys()) computeCodeLenses(documentUri, model);
+  expect(get).toHaveBeenCalledTimes(files.size);
+  expect(enumerate).toHaveBeenCalledTimes(1);
   model.documents.update('file:///q0.tw', ':: Q0\n[[P1]]');
   expect(computeCodeLenses(uri, model).slice(0, 2).map(lens => lens.command.title)).toEqual(['2 references', '4 references']);
   model.documents.close(duplicate);
   expect(computeCodeLenses(uri, model)[0].command.title).toBe('1 reference');
   model.documents.open('file:///q0.tw', ':: Q0\n[[P0]]');
   expect(computeCodeLenses(uri, model).slice(0, 2).map(lens => lens.command.title)).toEqual(['2 references', '3 references']);
+  model.setCompilerProject({
+    root: '/', inputs: [],
+    htmlSources: new Map([['/import.html', [{ name: 'Imported', tags: [], text: '[[P0]]' }]]]),
+  });
+  expect(computeCodeLenses(uri, model)[0].command.title).toBe('3 references');
+  model.setCompilerProject(undefined);
+  expect(computeCodeLenses(uri, model)[0].command.title).toBe('2 references');
 });
 
 it.each([64, 128])('shares diagnostic work across cold and warm publications of %i files (#302)', count => {

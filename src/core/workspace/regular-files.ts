@@ -21,18 +21,26 @@ export function isRegularFile(path: string): boolean {
  * the descriptor; fstat and read then refer to the same opened file.
  * Explicit file symlinks retain the caller's opt-in behavior.
  */
-export function readRegularFile(path: string, inspectInvalidUtf8?: (bytes: Buffer) => void): string {
+export function readRegularFile(path: string, inspectInvalidUtf8?: (bytes: Buffer) => void, allowUtf16 = false): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    return readRegularDescriptor(fd, path, inspectInvalidUtf8);
+    return readRegularDescriptor(fd, path, inspectInvalidUtf8, allowUtf16);
   } finally {
     closeSync(fd);
   }
 }
 
-function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (bytes: Buffer) => void): string {
+function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (bytes: Buffer) => void, allowUtf16 = false): string {
   if (!fstatSync(fd).isFile()) throw new Error(`Expected a regular file: ${path}`);
   const bytes = readFileSync(fd);
+  // Compiler-selected scripts can start with a UTF-16 BOM. Preserve the
+  // decoded line endings for source positions and reject the UTF-32LE BOM.
+  if (allowUtf16 && bytes.length >= 2) {
+    const bom = bytes.readUInt16BE(0);
+    if (bom === 0xfeff || (bom === 0xfffe && (bytes.length < 4 || bytes.readUInt16BE(2) !== 0))) {
+      return new TextDecoder(bom === 0xfeff ? 'utf-16be' : 'utf-16le', { fatal: true }).decode(bytes);
+    }
+  }
   try {
     return utf8.decode(bytes);
   } catch (error) {

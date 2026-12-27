@@ -29,6 +29,11 @@ export function findReferences(
   workspace: WorkspaceModel,
   includeDeclaration: boolean,
 ): ReferenceLocation[] {
+  return referencesAt(uri, position, workspace, includeDeclaration)
+    .filter(reference => workspace.sharesStoryScope(uri, reference.uri));
+}
+
+function referencesAt(uri: string, position: Position, workspace: WorkspaceModel, includeDeclaration: boolean): ReferenceLocation[] {
   const header = workspace.passages.nameAt(uri, position);
   if (header) return findPassageReferences(header.name, workspace, includeDeclaration);
 
@@ -48,7 +53,8 @@ export function findReferences(
   const head = doc && macroHeadAt(doc, position);
   if (head?.invocation) {
     const widget = workspace.widgets.getWidget(head.name);
-    if (!workspace.getEffectiveMacro(head.name) && widget && (!head.closing || workspace.isContainer(head.name))) {
+    if (widget && workspace.sharesStoryScope(uri, widget.uri) && !workspace.getEffectiveMacro(head.name)
+      && (!head.closing || workspace.isContainer(head.name))) {
       return findWidgetReferences(head.name, workspace, includeDeclaration);
     }
   }

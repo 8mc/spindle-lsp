@@ -17,6 +17,7 @@ export type CompilerSources = ReadonlyMap<string, 'story' | 'script'>;
 export interface CompilerProject {
   root: string;
   output?: string;
+  implicitSources?: boolean;
   sources?: CompilerSources;
   sourcePaths?: ReadonlyMap<string, string>;
   sourceIdentities?: ReadonlyMap<string, string>;
@@ -75,15 +76,18 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
   if (!isRegularFile(file)) throw new Error(`Expected a regular file: ${file}`);
   const { compileIncremental, loadConfigFile } = requireCompiler('@rohal12/twee-ts') as typeof import('@rohal12/twee-ts');
   const config = loadConfigFile(file);
+  // When exclusions are configured, let the compiler apply them to the
+  // default project directory as it would to a directory supplied on its CLI.
+  const sourcesToLoad = config.sources ?? (config.exclude?.length ? [root] : undefined);
   const project: CompilerProject = {
-    root, inputs: config.sources ?? [], tagAliases: config.tagAliases,
+    root, inputs: sourcesToLoad ?? [], implicitSources: !config.sources && !!sourcesToLoad, tagAliases: config.tagAliases,
     output: config.output && config.output !== '-' ? sourceIdentity(config.output) : undefined,
     startPassage: config.startPassage || undefined, twee2Compat: config.twee2Compat, trim: config.trim,
   };
-  if (config.sources) {
+  if (sourcesToLoad) {
     const cache = new Map<string, FileCacheEntry>();
     const options = {
-      sources: config.sources, exclude: config.exclude, outputMode: 'twee3',
+      sources: sourcesToLoad, exclude: config.exclude, outputMode: 'twee3',
       twee2Compat: config.twee2Compat, trim: config.trim, tagAliases: config.tagAliases,
     } as const;
     const result = await compileIncremental(options, cache);
@@ -138,7 +142,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     const mediaNames = new Set(media.map(passage => passage.name));
     project.compilerOwnedNames = new Set(story.passages
       .filter(passage => !passage.source && !mediaNames.has(passage.name)).map(passage => passage.name));
-    const namedInputs = new Set(config.sources.map(sourceIdentity));
+    const namedInputs = new Set(sourcesToLoad.map(sourceIdentity));
     for (const { level, file, line, message } of [...result.diagnostics, ...(recovery?.diagnostics ?? [])]) {
       if (!file || line !== undefined) continue;
       const identity = sourceIdentity(file);

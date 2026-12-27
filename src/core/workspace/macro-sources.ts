@@ -182,7 +182,7 @@ export async function addProjectSources(
       continue;
     }
     try {
-      contents.set(uri, readRegularFile(filePath));
+      contents.set(uri, readRegularFile(filePath, undefined, compilerPaths?.get(filePath) === 'script'));
     } catch {
       // Skip unreadable files
     }

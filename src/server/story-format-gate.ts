@@ -52,7 +52,8 @@ const GATED_LANGUAGE_FEATURES: Record<string, readonly string[]> = {
   inlayHint: ['on'],
 };
 
-type Handler = (...args: unknown[]) => unknown;
+export type Handler = (...args: unknown[]) => unknown;
+export type RegisterRequest = (method: string, handler: Handler, register: (handler: Handler) => unknown) => unknown;
 type RequestUri = (uri: string, method: string, position?: Position) => string | undefined;
 type CaptureRequest = (method: string, requestedUri: string, position?: Position) => {
   isCurrent(): boolean;
@@ -71,6 +72,8 @@ function gateRegistrations<T extends object>(
   nested: Record<string, (value: object) => object> = {},
   requestUri?: RequestUri,
   captureRequest?: CaptureRequest,
+  registerRequest?: RegisterRequest,
+  prefix = '',
 ): T {
   return new Proxy(target, {
     get(obj, prop, receiver) {
@@ -80,33 +83,33 @@ function gateRegistrations<T extends object>(
         return nested[prop](value);
       }
       if (methods.includes(prop) && typeof value === 'function') {
-        return (handler: Handler, ...rest: unknown[]) =>
-          Reflect.apply(value as Handler, obj, [
-            (...args: unknown[]) => {
-              const params = args[0] as { textDocument?: { uri: string }; position?: Position } | undefined;
-              const snapshot = params?.textDocument && captureRequest?.(prop, params.textDocument.uri, params.position);
-              const allowed = enabled(prop);
-              const answer = (yes: boolean) => {
-                if (!yes || (snapshot && !snapshot.isCurrent())) return null;
-                if (params?.textDocument && requestUri) {
-                  const requestedUri = params.textDocument.uri;
-                  const uri = requestUri(requestedUri, prop, params.position);
-                  if (uri === undefined) return null;
-                  if (uri !== requestedUri) args[0] = {
-                    ...params, textDocument: { ...params.textDocument, uri, [requestedDocumentUri]: requestedUri },
-                  };
-                  if (snapshot) {
-                    const dispatchIsCurrent = snapshot.captureDispatch(uri);
-                    return Promise.resolve(handler(...args)).then(result =>
-                      snapshot.isCurrent() && dispatchIsCurrent() ? result : null);
-                  }
+        return (handler: Handler, ...rest: unknown[]) => {
+          const wrapped = (...args: unknown[]) => {
+            const params = args[0] as { textDocument?: { uri: string }; position?: Position } | undefined;
+            const snapshot = params?.textDocument && captureRequest?.(prop, params.textDocument.uri, params.position);
+            const allowed = enabled(prop);
+            const answer = (yes: boolean) => {
+              if (!yes || (snapshot && !snapshot.isCurrent())) return null;
+              if (params?.textDocument && requestUri) {
+                const requestedUri = params.textDocument.uri;
+                const uri = requestUri(requestedUri, prop, params.position);
+                if (uri === undefined) return null;
+                if (uri !== requestedUri) args[0] = {
+                  ...params, textDocument: { ...params.textDocument, uri, [requestedDocumentUri]: requestedUri },
+                };
+                if (snapshot) {
+                  const dispatchIsCurrent = snapshot.captureDispatch(uri);
+                  return Promise.resolve(handler(...args)).then(result =>
+                    snapshot.isCurrent() && dispatchIsCurrent() ? result : null);
                 }
-                return handler(...args);
-              };
-              return typeof allowed === 'boolean' ? answer(allowed) : allowed.then(answer);
-            },
-            ...rest,
-          ]);
+              }
+              return handler(...args);
+            };
+            return typeof allowed === 'boolean' ? answer(allowed) : allowed.then(answer);
+          };
+          const register = (callback: Handler) => Reflect.apply(value as Handler, obj, [callback, ...rest]);
+          return registerRequest ? registerRequest(prefix + prop, wrapped, register) : register(wrapped);
+        };
       }
       return value;
     },
@@ -130,12 +133,13 @@ export function gateConnection(
   enabled: (method: string) => boolean | Promise<boolean>,
   requestUri?: RequestUri,
   captureRequest?: CaptureRequest,
+  registerRequest?: RegisterRequest,
 ): Connection {
   const languageFeatures: Record<string, (value: object) => object> = {};
   for (const [feature, methods] of Object.entries(GATED_LANGUAGE_FEATURES)) {
-    languageFeatures[feature] = value => gateRegistrations(value, methods, enabled, {}, requestUri);
+    languageFeatures[feature] = value => gateRegistrations(value, methods, enabled, {}, requestUri, undefined, registerRequest, feature + '.');
   }
   return gateRegistrations(connection, GATED_REQUESTS, enabled, {
     languages: value => gateRegistrations(value, [], enabled, languageFeatures),
-  }, requestUri, captureRequest);
+  }, requestUri, captureRequest, registerRequest);
 }

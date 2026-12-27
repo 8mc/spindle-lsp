@@ -70,7 +70,8 @@ async function filterDiscoveredFiles(
 export function readFileContents(files: readonly string[], compilerProject?: CompilerProject): Map<string, string> {
   // HTML reports use an anchor. The compiler has already decoded the import.
   return new Map([...files].sort(compareSourcePaths).map(file => [
-    file, isCompilerHtmlSource(compilerProject, file) ? '' : readRegularFile(file),
+    file, isCompilerHtmlSource(compilerProject, file) ? '' : readRegularFile(file, undefined,
+      compilerProject?.sources?.get(file) === 'script'),
   ]));
 }
 
@@ -174,12 +175,13 @@ export async function resolveInputTargets(
     return isCompilerHtmlSource(await loadCompiler(root), file);
   };
   const select = tweeOnly ? undefined : includeHtml;
-  const discoveredOutput = async (path: string) => {
+  const omitDiscoveredFile = async (path: string) => {
     const file = realpathSync.native(path);
     const root = findProjectRoot(dirname(file), invokingRoot);
     // Project selection reports configuration errors for the retained files.
     const project = await loadCompiler(root).catch(() => undefined);
     if (project?.output === file) return true;
+    if (project?.implicitSources && !project.sources?.has(file) && !isCompilerHtmlSource(project, file)) return true;
     // A different project may explicitly use a generated file as a source.
     if (root === invokingRoot || project?.sources?.has(file) || isCompilerHtmlSource(project, file)) return false;
     const invokingProject = await loadCompiler(invokingRoot).catch(() => undefined);
@@ -189,8 +191,8 @@ export async function resolveInputTargets(
     const selection = await discoverSelection(pattern, cwd, select !== undefined);
     const files = await filterDiscoveredFiles(selection, tweeOnly, select);
     if (!selection.directory && !selection.glob) return { ...selection, files };
-    const outputs = await Promise.all(files.map(discoveredOutput));
-    return { ...selection, files: files.filter((_, index) => !outputs[index]) };
+    const omitted = await Promise.all(files.map(omitDiscoveredFile));
+    return { ...selection, files: files.filter((_, index) => !omitted[index]) };
   }));
   for (const selection of selections) {
     if (selection.files.length === 0) await verifyEmptySelection(selection, realCwd, invokingRoot, loadCompiler);
