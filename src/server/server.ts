@@ -95,6 +95,11 @@ function isConfigFileUri(uri: string): boolean {
   return name.startsWith('spindle.config.') || name.includes('twee-config.');
 }
 
+function isProjectMarker(uri: string): boolean {
+  const name = basename(uriToFsPath(uri));
+  return name === 'package.json' || name === '.git' || name === COMPILER_CONFIG_FILENAME || isConfigFileUri(uri);
+}
+
 /**
  * Start the Spindle LSP server.
  *
@@ -125,7 +130,8 @@ export function startServer(args: string[]): void {
   connection.onDidChangeTextDocument(params => (rootless ?? session).change(params));
   connection.onDidCloseTextDocument(params => (rootless ?? session).close(params));
   connection.onDidChangeWatchedFiles(params => {
-    for (const project of rootless?.projects() ?? [session]) project.watched(params);
+    if (rootless) rootless.watched(params);
+    else session.watched(params);
   });
   connection.onShutdown(() => {
     for (const project of rootless?.projects() ?? [session]) project.shutdown();
@@ -136,27 +142,31 @@ export function startServer(args: string[]): void {
 /** A rootless client can have open files from several independent projects. */
 function routeRootlessProjects(connection: Connection, params: InitializeParams) {
   type Project = ReturnType<typeof createProjectSession>;
-  type ProjectHandlers = { project: Project; handlers: Map<string, Handler> };
+  type ProjectHandlers = { root: string | undefined; project: Project; handlers: Map<string, Handler> };
   const openProjects = new Map<string, ProjectHandlers>();
-  const projectsByRoot = new Map<string | undefined, ProjectHandlers>();
+  const projects = new Map<string | undefined, ProjectHandlers>();
   const registeredMethods = new Set<string>();
-  const openScriptText = (uri: string) => {
-    for (const { project } of projectsByRoot.values()) {
+  const liveDocument = (uri: string) => {
+    for (const { project } of projects.values()) {
       const document = project.openDocument(uri);
-      if (document) return document.getText();
+      if (document) return document;
     }
+  };
+  const diskProject = (path: string) => {
+    const root = findProjectRoot(dirname(path));
+    return getProject(root, root);
   };
   const forUri = (uri: string) => {
     const path = uriToFsPath(sourceIdentity(uri));
-    if (!isAbsolute(path)) return getProject(undefined);
-    for (const entry of projectsByRoot.values()) {
+    if (!isAbsolute(path)) return getProject(uri, undefined);
+    for (const entry of projects.values()) {
       if (entry.project.isCompilerMember(path)) return entry;
     }
-    return getProject(findProjectRoot(dirname(path)));
+    return diskProject(path);
   };
 
-  function getProject(root: string | undefined) {
-    const existing = projectsByRoot.get(root);
+  function getProject(key: string | undefined, root: string | undefined) {
+    const existing = projects.get(key);
     if (existing) return existing;
     const handlers = new Map<string, Handler>();
     const project = createProjectSession(connection, params, root, (method, handler, register) => {
@@ -165,60 +175,99 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
       registeredMethods.add(method);
       register(async (...args) => {
         if (method === 'onWorkspaceSymbol') {
-          const results = await Promise.all([...projectsByRoot.values()].map(entry => entry.handlers.get(method)?.(...args)));
+          const results = await Promise.all([...projects.values()].map(entry => entry.handlers.get(method)?.(...args)));
           return results.some(result => result !== null && result !== undefined) ? results.flatMap(result => result ?? []) : null;
         }
         const request = args[0] as { textDocument?: { uri: string }; arguments?: unknown[] };
         const uri = method === 'onExecuteCommand' ? request.arguments?.[0] : request.textDocument?.uri;
         if (typeof uri !== 'string') return null;
-        const selected = openProjects.get(uri) ?? forUri(uri);
-        return selected.handlers.get(method)?.(...args) ?? null;
+        const selected = openProjects.get(uri) ?? (isAbsolute(uriToFsPath(uri)) ? forUri(uri) : undefined);
+        return selected?.handlers.get(method)?.(...args) ?? null;
       });
-    }, openScriptText);
-    const entry = { project, handlers };
-    projectsByRoot.set(root, entry);
-    if (root !== undefined) project.initialized();
+    }, liveDocument, uri => {
+      const owner = openProjects.get(uri);
+      return !owner || owner.project === project;
+    });
+    const entry = { root, project, handlers };
+    projects.set(key, entry);
+    if (key !== undefined) project.initialized(root !== undefined);
     return entry;
   }
 
-  function refreshScript(uri: string) {
+  function refreshSource(uri: string) {
     const identity = sourceIdentity(uri);
     const path = uriToFsPath(identity);
     if (!isAbsolute(path)) return;
-    for (const { project } of projectsByRoot.values()) project.refreshOpenScript(identity, path);
+    for (const { project } of projects.values()) project.refreshOpenSource(identity, path);
   }
 
   return {
-    drafts: getProject(undefined).project,
-    projects: () => [...projectsByRoot.values()].map(entry => entry.project),
+    drafts: getProject(undefined, undefined).project,
+    projects: () => [...projects.values()].map(entry => entry.project),
     open(params: DidOpenTextDocumentParams) {
       const { uri } = params.textDocument;
       const entry = forUri(uri);
       openProjects.set(uri, entry);
       entry.project.open(params);
-      refreshScript(uri);
+      refreshSource(uri);
     },
     change(params: DidChangeTextDocumentParams) {
       const { uri } = params.textDocument;
       openProjects.get(uri)?.project.change(params);
-      refreshScript(uri);
+      refreshSource(uri);
     },
     close(params: DidCloseTextDocumentParams) {
       const { uri } = params.textDocument;
       const project = openProjects.get(uri);
       openProjects.delete(uri);
       project?.project.close(params);
-      refreshScript(uri);
+      refreshSource(uri);
+      if (project && projects.get(uri) === project) {
+        projects.delete(uri);
+        project.project.shutdown();
+      }
+    },
+    watched(params: DidChangeWatchedFilesParams) {
+      const markerDirs = params.changes
+        .filter(change => change.type !== FileChangeType.Changed && isProjectMarker(change.uri))
+        .map(change => dirname(uriToFsPath(change.uri)))
+        .filter(isAbsolute).map(physicalSourcePath);
+      if (markerDirs.length) {
+        for (const [uri, previous] of openProjects) {
+          const path = uriToFsPath(sourceIdentity(uri));
+          const owner = previous.root;
+          if (!isAbsolute(path) || !markerDirs.some(dir => isWithin(path, dir) || (owner && isWithin(owner, dir)))) continue;
+          const document = previous.project.ownedDocument(uri);
+          if (!document || previous.project.isCompilerMember(path)) continue;
+          const next = diskProject(path);
+          if (next === previous) continue;
+          previous.project.close({ textDocument: { uri } });
+          openProjects.set(uri, next);
+          next.project.open({ textDocument: {
+            uri, languageId: document.languageId, version: document.version, text: document.getText(),
+          } });
+          refreshSource(uri);
+        }
+        const active = new Set(openProjects.values());
+        for (const [root, entry] of projects) {
+          if (root === undefined || !isAbsolute(root) || active.has(entry) || findProjectRoot(root) === root) continue;
+          projects.delete(root);
+          entry.project.shutdown();
+        }
+      }
+      for (const { project } of projects.values()) project.watched(params);
     },
   };
 }
 
 function createProjectSession(connection: Connection, params: InitializeParams, workspaceRoot: string | undefined,
   registerRequest?: RegisterRequest,
-  openScriptText?: (uri: string) => string | undefined,
+  liveDocument?: (uri: string) => TextDocument | undefined,
+  ownsDiagnostics?: (uri: string) => boolean,
 ) {
   const documents = new Map<string, TextDocument>();
   const documentIdentities = new Map<string, string>();
+  const sharedStories = new Map<string, { identity: string; document: TextDocument }>();
   const editorUris = new Map<string, string>();
   const unreadableStories = new Map<string, 'format' | 'references'>();
   let workspace: WorkspaceModel;
@@ -228,6 +277,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   let realProjectRoot: string | undefined;
   let otherRoots: string[] = [];
   let watchRelativePaths = false;
+  let sourceWatcher: Promise<Disposable | undefined> | undefined;
   let projectWatcher: Promise<Disposable | undefined> | undefined;
   let compilerWatchers: FileSystemWatcher[] = [];
   let manifestWatcher: Promise<Disposable | undefined> | undefined;
@@ -273,7 +323,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   workspace = new WorkspaceModel({
     workspaceRoot: realWorkspaceRoot,
     diskUri: uri => {
-      const identity = documentIdentities.get(uri);
+      const identity = editorIdentity(uri);
       return identity && editorUris.get(identity) === uri ? identity : uri;
     },
   });
@@ -304,9 +354,9 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return true;
   };
   const captureEditor = (uri: string) => {
-    const document = documents.get(uri);
+    const document = editorDocument(uri);
     const version = document?.version;
-    return () => documents.get(uri) === document && document?.version === version;
+    return () => editorDocument(uri) === document && document?.version === version;
   };
   const pluginConnection = gateConnection(connection, async method => {
     await initialScan;
@@ -342,10 +392,11 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
         ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
       openDocument,
-      documentLanguageId: uri => documents.get(uri)?.languageId,
-      isCurrentEditTarget: uri => sourceIdentity(uri) === (documentIdentities.get(uri) ?? canonicalSourceUri(uri)),
+      documentLanguageId: uri => editorDocument(uri)?.languageId,
+      isCurrentEditTarget: uri => sourceIdentity(uri) === (editorIdentity(uri) ?? canonicalSourceUri(uri)),
+      ownsDiagnostics,
       ...(workspaceEdit?.documentChanges
-        ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
+        ? { documentVersion: (uri: string) => editorDocument(uri)?.version ?? null } : {}),
     });
   }
 
@@ -477,7 +528,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     }).catch(() => { /* The client may already have disconnected. */ });
   }
 
-  function initialized(): void {
+  function initialized(watchFiles = true): void {
     if (startupConfigError) showError(startupConfigError);
     showSchemaErrors(startupSchemaErrors);
     if (startupWarning) {
@@ -497,8 +548,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       }
     }
     // Rootless clients without relative patterns share one global registration.
-    if (watchers.length && (!registerRequest || !workspaceRoot || relativeProjectWatchers)) {
-      void registerWatchers(watchers);
+    if (watchFiles && watchers.length && (!registerRequest || !workspaceRoot || relativeProjectWatchers)) {
+      sourceWatcher = registerWatchers(watchers);
     }
     watchProjectRoot();
     watchWorkspaceManifests();
@@ -512,6 +563,18 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   }
 
   // --- Document synchronization ---
+
+  function editorIdentity(uri: string): string | undefined {
+    return documentIdentities.get(uri) ?? sharedStories.get(uri)?.identity;
+  }
+
+  function editorDocument(uri: string): TextDocument | undefined {
+    return documents.get(uri) ?? sharedStories.get(uri)?.document;
+  }
+
+  function ownedDocument(uri: string): TextDocument | undefined {
+    return documentIdentities.get(uri) === sourceIdentity(uri) ? documents.get(uri) : undefined;
+  }
 
   function openDocument(uri: string): TextDocument | undefined {
     const identity = documentIdentities.get(uri) ?? sourceIdentity(uri);
@@ -528,14 +591,14 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   }
 
   function resolveRequestUri(uri: string, method: string, position?: Position): string | undefined {
-    const identity = documentIdentities.get(uri);
+    const identity = editorIdentity(uri);
     if (identity && identity !== sourceIdentity(uri)) return undefined;
     const editor = openDocumentUri(uri);
     if (!editor || editor === uri) return uri;
-    if (sourceIdentity(editor) !== documentIdentities.get(editor)) return undefined;
+    if (sourceIdentity(editor) !== editorIdentity(editor)) return undefined;
     if (FORMAT_REQUESTS.has(method) && workspace.isLegacyFormatSource(uri)) return uri;
-    const active = documents.get(editor)!;
-    const requested = documents.get(uri);
+    const active = editorDocument(editor)!;
+    const requested = editorDocument(uri);
     if (requested) return requested.getText() === active.getText() ? editor : undefined;
     if (canonicalSourceUri(uri) === canonicalSourceUri(editor)) return editor;
 
@@ -616,7 +679,10 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   function syncEditorDocument(doc: TextDocument, identity: string): void {
     if (scanError || !isModelDocument(doc, identity)) return;
     const previous = editorUris.get(identity) ?? identity;
-    if (previous !== doc.uri && workspace.documents.has(previous)) workspace.documents.close(previous);
+    if (previous !== doc.uri && workspace.documents.has(previous)) {
+      workspace.documents.close(previous);
+      sharedStories.delete(previous);
+    }
     editorUris.set(identity, doc.uri);
     unreadableStories.delete(identity);
     workspace.documents.update(doc.uri, doc.getText(), doc.version);
@@ -632,6 +698,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       textDocument.text,
     );
     documents.set(textDocument.uri, doc);
+    sharedStories.delete(doc.uri);
     const identity = sourceIdentity(doc.uri);
     documentIdentities.set(doc.uri, identity);
     syncEditorDocument(doc, identity);
@@ -686,7 +753,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     try {
       if (!story) {
         const compilerScript = compilerPaths?.get(fsPath) === 'script';
-        return (compilerScript ? openScriptText?.(uri) : undefined) ?? readRegularFile(fsPath, undefined, compilerScript);
+        return (compilerScript ? liveDocument?.(uri)?.getText() : undefined) ?? readRegularFile(fsPath, undefined, compilerScript);
       }
       const text = readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject));
       // A skipped source can still contain references the compiler will load.
@@ -707,7 +774,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
 
   /** Refresh discoverable disk sources and drop deleted, excluded or unreadable files. */
   function refreshDiskDocument(uri: string, fsPath: string, deleted = false): void {
-    if (scanError) return;
+    if (scanError || syncSharedStory(uri, fsPath)) return;
     const discoverable = !deleted && canDiscoverWorkspaceFile(fsPath);
     if (!discoverable) unreadableStories.delete(uri);
     const text = discoverable ? readDiskSource(uri, fsPath) : undefined;
@@ -719,8 +786,29 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     updateFormatContext();
   }
 
-  function refreshOpenScript(uri: string, path: string): void {
-    if (compilerPaths?.get(path) === 'script' && !editorUris.has(uri)) refreshDiskDocument(uri, path);
+  function syncSharedStory(identity: string, path: string): boolean {
+    const editor = editorUris.get(identity);
+    const shared = editor === undefined ? undefined : sharedStories.get(editor);
+    const live = compilerPaths?.get(path) === 'story' ? liveDocument?.(identity) : undefined;
+    if (live && isModelDocument(live, identity)) {
+      // Index the actual editor URI and version so cross-project edits use its coordinates.
+      if (shared?.document !== live || workspace.documents.getVersion(live.uri) !== live.version) {
+        sharedStories.set(live.uri, { identity, document: live });
+        syncEditorDocument(live, identity);
+      }
+      return true;
+    }
+    if (shared) {
+      workspace.documents.close(shared.document.uri);
+      sharedStories.delete(shared.document.uri);
+      editorUris.delete(identity);
+    }
+    return false;
+  }
+
+  function refreshOpenSource(uri: string, path: string): void {
+    const editor = editorUris.get(uri);
+    if (compilerPaths?.has(path) && (editor === undefined || sharedStories.has(editor))) refreshDiskDocument(uri, path);
   }
 
   /** Re-read the project config and replace the user macro overrides. */
@@ -769,12 +857,15 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       scanError = undefined;
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
-        const identity = documentIdentities.get(uri);
+        const identity = editorIdentity(uri);
         if (identity && editorUris.get(identity) === uri) {
-          if (isModelDocument(documents.get(uri)!, identity)) continue;
+          const shared = sharedStories.has(uri);
+          if ((!shared || compilerPaths?.get(uriToFsPath(identity)) === 'story')
+            && isModelDocument(editorDocument(uri)!, identity)) continue;
           editorUris.delete(identity);
         } else if (canDiscoverWorkspaceFile(path)) continue;
         workspace.documents.close(uri);
+        sharedStories.delete(uri);
       }
       for (const uri of unreadableStories.keys()) {
         if (!canDiscoverWorkspaceFile(uriToFsPath(uri))) unreadableStories.delete(uri);
@@ -785,7 +876,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       const initialContents = new Map<string, string>();
       for (const path of paths) {
         const uri = fsPathToUri(path);
-        if (editorUris.has(uri) || !canDiscoverWorkspaceFile(path)) continue;
+        const editor = editorUris.get(uri);
+        if ((editor !== undefined && !sharedStories.has(editor)) || syncSharedStory(uri, path) || !canDiscoverWorkspaceFile(path)) continue;
         const text = readDiskSource(uri, path);
         if (text === workspace.documents.getText(uri)) continue;
         if (text === undefined) workspace.documents.close(uri);
@@ -807,6 +899,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       editorUris.clear();
       unreadableStories.clear();
       for (const uri of workspace.documents.getUris()) workspace.documents.close(uri);
+      sharedStories.clear();
       workspace.setCompilerProject(undefined);
       console.error('[spindle-lsp] workspace scan failed:', error);
     } finally {
@@ -825,7 +918,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   }
 
   function watched({ changes }: DidChangeWatchedFilesParams): void {
-    if (!workspace) return;
+    if (!workspaceRoot) return;
 
     let configChanged = false;
     let rootsChanged = false;
@@ -842,12 +935,12 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       if ([...compilerFormatDirs].some(dir => isWithin(fsPath, dir))) rootsChanged = true;
       const membershipChange = change.type !== FileChangeType.Changed;
       if (compilerProject?.formatDirs && membershipChange && dirname(fsPath) === realProjectRoot) rootsChanged = true;
-      if (compilerContextPaths.has(fsPath) || (membershipChange
-        && [...compilerInputs].some(input => isWithin(fsPath, input)))) rootsChanged = true;
+      const inCompilerInput = [...compilerInputs].some(input => isWithin(fsPath, input));
+      if (compilerContextPaths.has(fsPath) || (membershipChange && inCompilerInput)) rootsChanged = true;
       const configFile = isConfigFileUri(change.uri);
       const name = basename(fsPath);
       const compilerConfigFile = name === COMPILER_CONFIG_FILENAME;
-      if (configFile || compilerConfigFile || name === 'package.json' || name === '.git') {
+      if (isProjectMarker(change.uri)) {
         if (!realWorkspaceRoot || !realProjectRoot) continue;
         const ancestor = isWithin(realWorkspaceRoot, dirname(fsPath));
         if (ancestor && configFile) configChanged = true;
@@ -868,12 +961,12 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       }
 
       // A client may report a retargeted alias as Changed, even if both targets were already indexed.
-      const trackedIdentity = documentIdentities.get(change.uri) ?? documentIdentities.get(fsPathToUri(fsPath));
+      const trackedIdentity = editorIdentity(change.uri) ?? editorIdentity(fsPathToUri(fsPath));
       if (trackedIdentity && sourceIdentity(change.uri) !== trackedIdentity) rootsChanged = true;
 
       const selectedIdentity = compilerProject?.sourceIdentities?.get(fsPath);
       if (compilerPaths && (selectedIdentity !== undefined || compilerPaths.has(fsPath)
-        || isTweeFile(fsPath) || isCompilerScript(fsPath) || compilerInputs.has(fsPath))) {
+        || (inCompilerInput && (isTweeFile(fsPath) || isCompilerScript(fsPath) || compilerInputs.has(fsPath))))) {
         const target = realPath(fsPath);
         const selected = target !== undefined && compilerPaths.has(target);
         if (membershipChange || !selected || (selectedIdentity !== undefined && selectedIdentity !== target)
@@ -889,21 +982,28 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       refreshDiskDocument(identity, fsPath, change.type === FileChangeType.Deleted);
     }
 
-    if (rootsChanged && workspaceRoot) refreshProjectMembership(workspaceRoot);
+    if (rootsChanged) refreshProjectMembership(workspaceRoot);
     if (manifestPatternsChanged) watchWorkspaceManifests();
     const macrosChanged = configChanged && reloadProjectConfig();
     if (macrosChanged || versionChanged) workspace.refresh();
   }
 
   function shutdown(): void {
+    ++scanRevision;
+    completeInitialScan();
+    for (const watcher of [sourceWatcher, projectWatcher, manifestWatcher]) {
+      void watcher?.then(registration => registration?.dispose());
+    }
     for (const plugin of activePlugins) {
       plugin.dispose?.();
     }
     workspace.dispose();
   }
 
-  return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, openDocument, refreshOpenScript,
+  return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, openDocument, ownedDocument, refreshOpenSource,
     watched, shutdown,
-    isCompilerMember: (path: string) => compilerPaths?.has(path),
+    isCompilerMember: (path: string) => compilerPaths?.has(path) && !compilerProject?.implicitSources
+      && realProjectRoot !== undefined && findProjectRoot(realProjectRoot) === realProjectRoot
+      && isRegularFile(resolve(realProjectRoot, COMPILER_CONFIG_FILENAME)),
   };
 }

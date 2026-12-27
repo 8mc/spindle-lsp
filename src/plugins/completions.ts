@@ -72,7 +72,7 @@ export function getCompletions(
   // A link target or macro head is a name, even when it contains a variable
   // sigil (such as the underscore in room_hall or my_widget).
   const target = cursor.linkTarget();
-  if (target) return editing(getPassageNameCompletions(workspace), target.start, target.end);
+  if (target) return editing(workspace.withNavigationScope(uri, getPassageNameCompletions), target.start, target.end);
   // `{_` starts a temporary-variable display, rather than a macro name.
   if (head && !head.typed.startsWith('_')) return typedEdit(getMacroCompletions(workspace), head.typed.length, /^[\w-]*/);
 

@@ -234,6 +234,25 @@ it('reports an unresolved compiler format override as an error (#563)', async ()
   expect(readFileSync(story, 'utf8')).toBe(input);
 });
 
+it('reports unresolved formats for empty selections in the owning project (#615)', () => {
+  mkdirSync(join(directory, 'src'));
+  mkdirSync(join(directory, 'independent'));
+  writeFileSync(join(directory, 'independent', 'package.json'), '{}');
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({
+    sources: ['src'], formatId: 'missing-spindle', useDefaultFormatIndices: false,
+  }));
+  for (const selector of ['.', 'src', 'src/**/*.tw']) {
+    const result = cli('check', selector);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain('compiler format override "missing-spindle"');
+  }
+  for (const selector of ['independent', 'independent/**/*.tw']) {
+    const result = cli('check', selector);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout + result.stderr).toContain('No files found');
+  }
+});
+
 it('limits default formatting to compiler sources inside the project', async () => {
   const project = join(directory, 'project');
   mkdirSync(project);
