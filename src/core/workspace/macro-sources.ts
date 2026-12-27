@@ -172,6 +172,7 @@ export async function addProjectSources(
 ): Promise<void> {
   const compilerPaths = compilerProject?.sources;
   for (const filePath of await findProjectSources(root, compilerPaths)) {
+    if (filePath === compilerProject?.output) continue;
     if (!compilerPaths?.has(filePath) && findProjectRoot(dirname(filePath), root) !== root) continue;
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;

@@ -99,6 +99,35 @@ it('excludes configured Twee output from directory and glob selections (#597)', 
   expect(await checkFormatting('compiled.twee', directory)).toMatchObject({ needsFormatting: ['compiled.twee'] });
 });
 
+it('keeps compiler-selected sources in a separate project even when they serve as invoking project output (#597)', async () => {
+  mkdirSync(join(directory, 'consumer'));
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n');
+  writeFileSync(join(directory, 'consumer/story.tw'), '::  Start\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw"],"output":"consumer/story.tw"}');
+  writeFileSync(join(directory, 'consumer/twee-ts.config.json'), '{"sources":["story.tw"]}');
+  for (const selection of ['consumer', 'consumer/*.tw']) {
+    expect(await checkFormatting(selection, directory)).toEqual({
+      needsFormatting: [join('consumer', 'story.tw')], alreadyFormatted: [],
+    });
+  }
+});
+
+it('excludes generated StoryData from batch context when the config leaves sources implicit (#597)', async () => {
+  const story = '::  Start\n';
+  const generated = metadata('SugarCube');
+  writeFileSync(join(directory, 'story.tw'), story);
+  writeFileSync(join(directory, 'compiled.twee'), generated);
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"output":"compiled.twee"}');
+  for (const selection of [[], ['.'], ['*.tw*']]) {
+    const result = cli('format', '--check', ...selection);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain('1 file would be reformatted');
+    expect(result.stdout).toContain('story.tw');
+  }
+  expect(await formatFiles('.', directory)).toMatchObject({ formatted: 1 });
+  expect(readFileSync(join(directory, 'compiled.twee'), 'utf8')).toBe(generated);
+});
+
 it.each(['utf16le', 'utf16be'])('blocks writes when compiler StoryData is %s (#601)', async encoding => {
   const story = '::  Start\n';
   writeFileSync(join(directory, 'story.tw'), story);

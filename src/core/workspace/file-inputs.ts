@@ -142,7 +142,8 @@ export async function resolveInputTargets(
         .filter(([path, kind]) => kind === 'story' && (!tweeOnly
           || (isWithin(path, root) && isWithin(compilerProject.sourcePaths?.get(path) ?? path, root))))
         .map(([path]) => path)
-      : (await findProjectFiles(root, TWEE_SOURCE_GLOB)).filter(path => findProjectRoot(dirname(path), root) === root);
+      : (await findProjectFiles(root, TWEE_SOURCE_GLOB))
+        .filter(path => path !== compilerProject?.output && findProjectRoot(dirname(path), root) === root);
     const selected = new Map(stories.map(path => [path, compilerProject?.sourcePaths?.get(path) ?? path]));
     if (!tweeOnly && selected.size === 0) {
       for (const [path, source] of compilerProject?.sourcePaths ?? []) {
@@ -176,12 +177,13 @@ export async function resolveInputTargets(
   const discoveredOutput = async (path: string) => {
     const file = realpathSync.native(path);
     const root = findProjectRoot(dirname(file), invokingRoot);
-    for (const candidate of new Set([invokingRoot, root])) {
-      // Project selection reports configuration errors for the retained files.
-      const project = await loadCompiler(candidate).catch(() => undefined);
-      if (project?.output === file) return true;
-    }
-    return false;
+    // Project selection reports configuration errors for the retained files.
+    const project = await loadCompiler(root).catch(() => undefined);
+    if (project?.output === file) return true;
+    // A different project may explicitly use a generated file as a source.
+    if (root === invokingRoot || project?.sources?.has(file) || isCompilerHtmlSource(project, file)) return false;
+    const invokingProject = await loadCompiler(invokingRoot).catch(() => undefined);
+    return invokingProject?.output === file;
   };
   const selections = await Promise.all(patterns.map(async pattern => {
     const selection = await discoverSelection(pattern, cwd, select !== undefined);
