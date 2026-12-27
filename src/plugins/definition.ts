@@ -31,7 +31,7 @@ export function getDefinition(
   workspace: WorkspaceModel,
   passageTargets: 'authored' | 'runtime' = 'authored',
 ): DefinitionResult | null {
-  return workspace.withNavigationScope(uri, model => definitionAt(uri, position, model, passageTargets));
+  return workspace.withDocumentScope(uri, model => definitionAt(uri, position, model, passageTargets));
 }
 
 function definitionAt(

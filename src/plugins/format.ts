@@ -329,12 +329,6 @@ export const formatPlugin: SpindlePlugin = {
     documentRangeFormattingProvider: true,
   },
   initialize(ctx: PluginContext) {
-    const formatOpts: FormatOptions = {
-      // Block widgets (whose body renders {@children}) are containers too
-      isBlock: (name) => ctx.workspace.isContainer(name),
-      isDedentingSubMacro: (name) => DEFAULT_DEDENTING.has(name.toLowerCase()),
-    };
-
     function formatEdits({ textDocument: { uri, [requestedDocumentUri]: requestedUri = uri }, range }: {
       textDocument: { uri: string; [requestedDocumentUri]?: string };
       range?: Range;
@@ -345,7 +339,16 @@ export const formatPlugin: SpindlePlugin = {
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
       const doc = TextDocument.create(uri, 'twee', 0, text);
-      const options = { ...formatOpts, filePath: ctx.workspace.formattingPath(requestedUri), tagAliases: ctx.workspace.tagAliases };
+      const options = ctx.workspace.withDocumentScope(uri, workspace => {
+        if (!workspace.isSpindleProject()) return null;
+        return {
+          isBlock: (name: string) => workspace.isContainer(name),
+          isDedentingSubMacro: (name: string) => DEFAULT_DEDENTING.has(name.toLowerCase()),
+          filePath: workspace.formattingPath(requestedUri),
+          tagAliases: workspace.tagAliases,
+        };
+      });
+      if (!options) return null;
       return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
     }
 

@@ -1,4 +1,4 @@
-import type { ServerCapabilities, Connection } from 'vscode-languageserver';
+import type { ServerCapabilities, Connection, PublishDiagnosticsParams } from 'vscode-languageserver';
 import type { WorkspaceModel } from '../workspace/workspace-model.js';
 
 /** Original editor URI when the request was routed to an equivalent buffer. */
@@ -45,8 +45,10 @@ export interface PluginContext {
   documentLanguageId?(uri: string): string | undefined;
   /** Whether the path still resolves to the source represented in the index. */
   isCurrentEditTarget?(uri: string): boolean;
-  /** In a multi-project session, the editor's owning project publishes its diagnostics. */
-  ownsDiagnostics?(uri: string): boolean;
+  /** Route diagnostics through the session when a file belongs to multiple projects. */
+  publishDiagnostics?(params: PublishDiagnosticsParams): void;
+  /** Whether another active compiler project uses this passage declaration. */
+  isSharedPassageSource?(uri: string): boolean;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */
   documentVersion?(uri: string): number | null;
 }

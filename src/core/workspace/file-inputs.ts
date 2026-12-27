@@ -106,7 +106,7 @@ export async function resolveBatchProject(
     }
   }
   const roots = new Set(files.map(file => {
-    if (invokingProject && (invokingProject.sources?.has(file) || isCompilerHtmlSource(invokingProject, file))) return invokingProject.root;
+    if (invokingProject && compilerIncludes(invokingProject, file)) return invokingProject.root;
     const dir = dirname(file);
     return findProjectRoot(dir, cwd && isWithin(dir, cwd) ? cwd : common);
   }));
@@ -129,6 +129,10 @@ export async function resolveBatchProject(
     }
   }
   return { root, compilerProject };
+}
+
+function compilerIncludes(project: CompilerProject | undefined, file: string): boolean {
+  return project?.sources?.has(file) === true || isCompilerHtmlSource(project, file);
 }
 
 /** Key batch analysis and writes by the real file while retaining its selected path for reports. */
@@ -179,13 +183,13 @@ export async function resolveInputTargets(
     const file = realpathSync.native(path);
     const root = findProjectRoot(dirname(file), invokingRoot);
     // Project selection reports configuration errors for the retained files.
+    const invokingProject = await loadCompiler(invokingRoot).catch(() => undefined);
+    if (compilerIncludes(invokingProject, file)) return invokingProject?.output === file;
     const project = await loadCompiler(root).catch(() => undefined);
     if (project?.output === file) return true;
-    if (project?.implicitSources && !project.sources?.has(file) && !isCompilerHtmlSource(project, file)) return true;
     // A different project may explicitly use a generated file as a source.
-    if (root === invokingRoot || project?.sources?.has(file) || isCompilerHtmlSource(project, file)) return false;
-    const invokingProject = await loadCompiler(invokingRoot).catch(() => undefined);
-    return invokingProject?.output === file;
+    if (compilerIncludes(project, file)) return false;
+    return project?.implicitSources === true || invokingProject?.output === file;
   };
   const selections = await Promise.all(patterns.map(async pattern => {
     const selection = await discoverSelection(pattern, cwd, select !== undefined);

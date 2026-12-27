@@ -29,7 +29,7 @@ export function findReferences(
   workspace: WorkspaceModel,
   includeDeclaration: boolean,
 ): ReferenceLocation[] {
-  return workspace.withNavigationScope(uri, model => referencesAt(uri, position, model, includeDeclaration)
+  return workspace.withDocumentScope(uri, model => referencesAt(uri, position, model, includeDeclaration)
     .filter(reference => model.sharesStoryScope(uri, reference.uri)));
 }
 
