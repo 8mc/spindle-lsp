@@ -1385,11 +1385,11 @@ describe('Integration: LSP server over stdio', () => {
     expect(items.map(item => item.label).sort()).toEqual(['LocalOnly', 'Start']);
   });
 
-  it.each([['Spindle', 'SugarCube'], ['SugarCube', 'Spindle']])(
-    'formats a %s compiler workspace draft according to its own %s StoryData (#620)',
-    async (projectFormat, draftFormat) => {
+  it.each([['Spindle', 'SugarCube', false], ['SugarCube', 'Spindle', false], ['SugarCube', 'Spindle', true]])(
+    'formats a %s compiler workspace draft according to its own %s StoryData (compiler Twee 2 mode=%s) (#620)',
+    async (projectFormat, draftFormat, twee2Compat) => {
       const dir = makeTempWorkspace({
-        'twee-ts.config.json': '{"sources":["story.tw"]}',
+        'twee-ts.config.json': JSON.stringify({ sources: ['story.tw'], twee2Compat }),
         'story.tw': `:: StoryData\n{"format":"${projectFormat}"}\n:: Start\n`,
       });
       const session = await startLsp(dir);

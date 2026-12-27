@@ -334,22 +334,21 @@ export const formatPlugin: SpindlePlugin = {
       range?: Range;
     }): Promise<TextEdit[]> | TextEdit[] | null {
       const languageId = ctx.documentLanguageId?.(uri);
-      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.isCompilerHtmlSource(uri) || ctx.workspace.isLegacyFormatSource(uri)) return [];
-      if (!ctx.workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
-      const doc = TextDocument.create(uri, 'twee', 0, text);
-      const options = ctx.workspace.withDocumentScope(uri, workspace => {
+      return ctx.workspace.withDocumentScope(uri, workspace => {
         if (!workspace.isSpindleProject()) return null;
-        return {
-          isBlock: (name: string) => workspace.isContainer(name),
-          isDedentingSubMacro: (name: string) => DEFAULT_DEDENTING.has(name.toLowerCase()),
+        if (workspace.isMacroSource(uri) || workspace.isCompilerHtmlSource(uri) || workspace.isLegacyFormatSource(uri)) return [];
+        if (!workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
+        const doc = TextDocument.create(uri, 'twee', 0, text);
+        const options: FormatOptions = {
+          isBlock: name => workspace.isContainer(name),
+          isDedentingSubMacro: name => DEFAULT_DEDENTING.has(name.toLowerCase()),
           filePath: workspace.formattingPath(requestedUri),
           tagAliases: workspace.tagAliases,
         };
+        return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
       });
-      if (!options) return null;
-      return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
     }
 
     ctx.connection.onDocumentFormatting(formatEdits);
