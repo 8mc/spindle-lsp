@@ -3,7 +3,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { hasMagic, unescape } from 'glob';
 import { Minimatch } from 'minimatch';
 import { canDiscoverProjectPath, commonDirectory, findProjectFiles, findProjectRoot, isExcludedProjectFile, isMacroSource, isTweeFile, isWithin, projectGlobOptions } from './macro-sources.js';
-import { COMPILER_CONFIG_FILENAME, compilerFormatError, isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, type CompilerProject } from './compiler-project.js';
+import { COMPILER_CONFIG_FILENAME, compilerFormatError, isCompilerHtml, isCompilerHtmlSource, readCompilerProject, TWEE_SOURCE_GLOB, usesTwee2, type CompilerProject } from './compiler-project.js';
 import { compareSourcePaths } from './source-order.js';
 import { readRegularFile } from './regular-files.js';
 
@@ -208,7 +208,8 @@ export async function resolveInputTargets(
     if (conflict) {
       throw new Error(`Conflicting story and macro source paths for the same file: ${path}, ${conflict}`);
     }
-    if (!previous || (!previousType && type)) targets.set(target, path);
+    // A legacy spelling opts the target into Twee 2 when the compiler has no role for it.
+    if (!previous || (!previousType && type) || (usesTwee2(path) && !usesTwee2(previous))) targets.set(target, path);
   }
   return { selected: targets, project };
 }

@@ -1092,25 +1092,30 @@ it.each(['cli', 'mcp'])('keeps the original story after a partial write through 
   expect(readdirSync(directory).sort()).toEqual(['package.json', 'partial-write.mjs', 'story.tw']);
 });
 
-it.skipIf(process.platform !== 'linux')('preserves extended attributes in CLI and MCP format writes (#561)', async (context) => {
+it.skipIf(!['linux', 'darwin'].includes(process.platform))('preserves extended attributes in CLI and MCP format writes (#561, #594)', async (context) => {
   const path = join(directory, 'story.tw');
   const source = '::  Start\n';
   const python = (script: string) => spawnSync('python3', ['-c', `import os, sys\n${script}`, path], { encoding: 'utf8' });
   writeFileSync(path, source);
-  const set = python(`try:
-    os.setxattr(sys.argv[1], 'user.comment', bytes.fromhex('004472616674ff'))
+  const darwin = process.platform === 'darwin';
+  const hex = '004472616674ff';
+  const xattr = (options: string, ...values: string[]) =>
+    spawnSync('/usr/bin/xattr', [options, 'user.comment', ...values, path], { encoding: 'utf8' });
+  const set = darwin ? xattr('-wx', hex) : python(`try:
+    os.setxattr(sys.argv[1], 'user.comment', bytes.fromhex('${hex}'))
 except OSError as error:
     import errno
     if error.errno != errno.ENOTSUP:
         raise
     sys.exit(77)`);
-  if ((set.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' || set.status === 77) context.skip();
+  if (!darwin && ((set.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' || set.status === 77)) context.skip();
+  expect(set.error).toBeUndefined();
   expect(set.status, set.stderr).toBe(0);
   const expectFormattedWithAttribute = () => {
     expect(readFileSync(path, 'utf8')).toBe(':: Start\n');
-    const get = python("print(os.getxattr(sys.argv[1], 'user.comment').hex())");
+    const get = darwin ? xattr('-px') : python("print(os.getxattr(sys.argv[1], 'user.comment').hex())");
     expect(get.status, get.stderr).toBe(0);
-    expect(get.stdout.trim()).toBe('004472616674ff');
+    expect(get.stdout.replace(/\s/g, '').toLowerCase()).toBe(hex);
   };
 
   const result = cli('format', 'story.tw');
@@ -1192,6 +1197,24 @@ it('skips canonical Twee 2 files through modern aliases in either selection orde
   expect(result.status, result.stderr).toBe(0);
   expect(await formatFiles('alias.tw', directory)).toMatchObject({ formatted: 0, skipped: expect.stringContaining('Twee 2') });
   expect(readFileSync(target, 'utf8')).toBe(input);
+});
+
+it('protects a modern target explicitly selected through a Twee 2 alias in either order (#592)', () => {
+  const target = join(directory, 'story.tw');
+  const source = '::  Start\n[[Hall]] {unknownMacro}\n:: Hall [chapter] <200,100>\n';
+  writeFileSync(target, source);
+  symlinkSync('story.tw', join(directory, 'story.tw2'));
+  for (const paths of [['story.tw', 'story.tw2'], ['story.tw2', 'story.tw']]) {
+    const report = cli('check', '--format=json', ...paths);
+    expect(report.stdout).toContain('SP100');
+    expect(report.stdout).not.toMatch(/SP002|SP300/);
+    for (const options of [['--check'], []]) {
+      const formatted = cli('format', ...options, ...paths);
+      expect(formatted.status, formatted.stderr).toBe(0);
+      expect(formatted.stderr).toContain('Skipped Twee 2 sources');
+      expect(readFileSync(target, 'utf8')).toBe(source);
+    }
+  }
 });
 
 it('checks the target project for an explicit Twee alias (#426)', async () => {

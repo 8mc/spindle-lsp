@@ -258,6 +258,18 @@ export function startServer(args: string[]): void {
     }
 
     const refresh = params.capabilities.workspace;
+    if (refresh?.codeLens?.refreshSupport && activePlugins.some(plugin => plugin.id === 'code-lens')) {
+      let previouslyEnabled: boolean | undefined;
+      workspace.on('modelReady', () => {
+        const enabled = !scanError && workspace.isSpindleProject();
+        // Lenses depend on the whole model. Refresh after a batch of changes,
+        // including when the story format switches and cached lenses must clear.
+        if (previouslyEnabled !== undefined && (enabled || previouslyEnabled)) {
+          void connection.sendRequest('workspace/codeLens/refresh').catch(() => { /* client disconnected or declined */ });
+        }
+        previouslyEnabled = enabled;
+      });
+    }
     let spindle = workspace.isSpindleProject();
     workspace.on('storyFormatChanged', (format: StoryFormat) => {
       // Log and refresh when the features switch on or off, not when only
@@ -276,7 +288,6 @@ export function startServer(args: string[]): void {
       const requests = [
         refresh?.semanticTokens?.refreshSupport && 'workspace/semanticTokens/refresh',
         refresh?.inlayHint?.refreshSupport && 'workspace/inlayHint/refresh',
-        refresh?.codeLens?.refreshSupport && 'workspace/codeLens/refresh',
       ];
       for (const method of requests) {
         if (method) connection.sendRequest(method).catch(() => { /* not answered */ });
