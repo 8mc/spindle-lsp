@@ -250,9 +250,11 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
         }
         const active = new Set(openProjects.values());
         for (const [root, entry] of projects) {
-          if (root === undefined || !isAbsolute(root) || active.has(entry) || findProjectRoot(root) === root) continue;
+          if (root === undefined || !isAbsolute(root) || active.has(entry)) continue;
+          // A former project with no open buffers should not become a fallback scan root.
+          if (findProjectRoot(root, markerDirs.includes(root) ? '' : root) === root) continue;
           projects.delete(root);
-          entry.project.shutdown();
+          entry.project.retire();
         }
       }
       for (const { project } of projects.values()) project.watched(params);
@@ -1000,8 +1002,13 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     workspace.dispose();
   }
 
+  function retire(): void {
+    for (const uri of workspace.documents.getUris()) workspace.documents.close(uri);
+    shutdown();
+  }
+
   return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, openDocument, ownedDocument, refreshOpenSource,
-    watched, shutdown,
+    watched, shutdown, retire,
     isCompilerMember: (path: string) => compilerPaths?.has(path) && !compilerProject?.implicitSources
       && realProjectRoot !== undefined && findProjectRoot(realProjectRoot) === realProjectRoot
       && isRegularFile(resolve(realProjectRoot, COMPILER_CONFIG_FILENAME)),

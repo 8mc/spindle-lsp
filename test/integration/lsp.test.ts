@@ -1547,6 +1547,27 @@ describe('Integration: LSP server over stdio', () => {
     await verify('Third', 3);
   });
 
+  it('retires an empty rootless project after its last marker is removed (#613)', async () => {
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'unopened.tw': ':: Unopened\n{unknownmacro}\n' });
+    mkdirSync(join(dir, 'nested'));
+    writeFileSync(join(dir, 'nested/chapter.tw'), ':: On disk\n');
+    const session = await startLsp(null);
+    const uri = uriFor(dir, 'nested/chapter.tw');
+    const unopened = uriFor(dir, 'unopened.tw');
+    await didOpen(session, uri, ':: Unsaved\n');
+    const symbols = async () => (await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' }))
+      .map(symbol => symbol.name).sort();
+    expect(await symbols()).toEqual(['Unopened', 'Unsaved']);
+    await session.waitForDiagnostics(unopened, hasCode('SP100'));
+
+    const beforeRemoval = session.publishes.length;
+    unlinkSync(join(dir, 'package.json'));
+    await watchedFileChanged(session, uriFor(dir, 'package.json'), 3);
+    expect(await documentSymbolNames(session, uri)).toEqual(['Unsaved']);
+    expect(await symbols()).toEqual(['Unsaved']);
+    await session.waitForDiagnostics(unopened, items => items.length === 0, beforeRemoval);
+  });
+
   it('keeps formatting available through unrelated rootless file saves (#616)', async () => {
     const story = '::  Start\n';
     const first = makeTempWorkspace({
