@@ -97,7 +97,10 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
   // Before that, passage/variable/widget indices are incomplete and
   // would produce false positives for cross-file references.
   if (!workspace.initialized) return [];
+  return workspace.withDocumentScope(uri, model => computeDocumentDiagnostics(uri, model, options));
+}
 
+function computeDocumentDiagnostics(uri: string, workspace: WorkspaceModel, options?: DiagnosticOptions): SpindleDiagnostic[] {
   // Spindle's rules do not apply to another story format's syntax
   // (SugarCube's <</if>> is not a stray closing tag).
   if (!workspace.isSpindleProject() || workspace.isMacroSource(uri)) return [];
@@ -1360,16 +1363,16 @@ export const diagnosticsPlugin: SpindlePlugin = {
   initialize(ctx: PluginContext) {
     // Per-code enable/disable map, e.g. { SP100: false }
     const isEnabled = (d: SpindleDiagnostic) => ctx.config.diagnostics?.[d.code] !== false;
+    const publish = ctx.publishDiagnostics ?? (params => ctx.connection.sendDiagnostics(params));
     const publishedProblems = new Set<string>();
 
     const publishAll = () => {
       for (const uri of ctx.workspace.documents.getUris()) {
-        if (ctx.ownsDiagnostics?.(uri) === false) continue;
         if (ctx.workspace.isMacroSource(uri) && !publishedProblems.has(uri)) continue;
         const diagnostics = computeDiagnostics(uri, ctx.workspace).filter(isEnabled).map(toLspDiagnostic);
         if (diagnostics.length) publishedProblems.add(uri);
         else publishedProblems.delete(uri);
-        ctx.connection.sendDiagnostics({ uri, diagnostics });
+        publish({ uri, diagnostics });
       }
     };
 
@@ -1384,7 +1387,7 @@ export const diagnosticsPlugin: SpindlePlugin = {
     // diagnostics so the editor drops stale problems.
     ctx.workspace.on('documentClosed', (uri: string) => {
       publishedProblems.delete(uri);
-      if (ctx.ownsDiagnostics?.(uri) !== false) ctx.connection.sendDiagnostics({ uri, diagnostics: [] });
+      publish({ uri, diagnostics: [] });
     });
   },
 };

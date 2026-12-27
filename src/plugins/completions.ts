@@ -38,6 +38,11 @@ export function getCompletions(
   triggerChar: string | undefined,
   workspace: WorkspaceModel,
 ): CompletionItem[] {
+  return workspace.withDocumentScope(uri, model =>
+    model.isSpindleProject() ? completeDocument(uri, position, model) : []);
+}
+
+function completeDocument(uri: string, position: Position, workspace: WorkspaceModel): CompletionItem[] {
   const cursor = markupAt(workspace, uri, position);
   // The code and prose of passages Spindle does not read as markup (script,
   // stylesheet, StoryData, StoryVariables, ...) are not story syntax: offer nothing there
@@ -72,7 +77,7 @@ export function getCompletions(
   // A link target or macro head is a name, even when it contains a variable
   // sigil (such as the underscore in room_hall or my_widget).
   const target = cursor.linkTarget();
-  if (target) return editing(workspace.withNavigationScope(uri, getPassageNameCompletions), target.start, target.end);
+  if (target) return editing(getPassageNameCompletions(workspace), target.start, target.end);
   // `{_` starts a temporary-variable display, rather than a macro name.
   if (head && !head.typed.startsWith('_')) return typedEdit(getMacroCompletions(workspace), head.typed.length, /^[\w-]*/);
 

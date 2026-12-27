@@ -112,6 +112,17 @@ it('keeps compiler-selected sources in a separate project even when they serve a
   }
 });
 
+it('keeps invoking compiler sources that a nested project excludes (#623)', async () => {
+  mkdirSync(join(directory, 'chapter'));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["chapter/story.tw"]}');
+  writeFileSync(join(directory, 'chapter/twee-ts.config.json'), '{"exclude":["story.tw"]}');
+  writeFileSync(join(directory, 'chapter/story.tw'), '::  Start\n{unknownMacro}\n');
+  for (const selection of ['chapter', 'chapter/*.tw']) {
+    expect(cli('check', '--format=json', selection).stdout).toContain('SP100');
+    expect(await checkFormatting(selection, directory)).toMatchObject({ needsFormatting: [join('chapter', 'story.tw')] });
+  }
+});
+
 it('excludes generated StoryData from batch context when the config leaves sources implicit (#597)', async () => {
   const story = '::  Start\n';
   const generated = metadata('SugarCube');

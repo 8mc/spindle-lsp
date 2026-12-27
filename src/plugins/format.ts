@@ -329,24 +329,26 @@ export const formatPlugin: SpindlePlugin = {
     documentRangeFormattingProvider: true,
   },
   initialize(ctx: PluginContext) {
-    const formatOpts: FormatOptions = {
-      // Block widgets (whose body renders {@children}) are containers too
-      isBlock: (name) => ctx.workspace.isContainer(name),
-      isDedentingSubMacro: (name) => DEFAULT_DEDENTING.has(name.toLowerCase()),
-    };
-
     function formatEdits({ textDocument: { uri, [requestedDocumentUri]: requestedUri = uri }, range }: {
       textDocument: { uri: string; [requestedDocumentUri]?: string };
       range?: Range;
     }): Promise<TextEdit[]> | TextEdit[] | null {
       const languageId = ctx.documentLanguageId?.(uri);
-      if (ctx.workspace.isMacroSource(uri) || ctx.workspace.isCompilerHtmlSource(uri) || ctx.workspace.isLegacyFormatSource(uri)) return [];
-      if (!ctx.workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
-      const doc = TextDocument.create(uri, 'twee', 0, text);
-      const options = { ...formatOpts, filePath: ctx.workspace.formattingPath(requestedUri), tagAliases: ctx.workspace.tagAliases };
-      return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
+      return ctx.workspace.withDocumentScope(uri, workspace => {
+        if (!workspace.isSpindleProject()) return null;
+        if (workspace.isMacroSource(uri) || workspace.isCompilerHtmlSource(uri) || workspace.isLegacyFormatSource(uri)) return [];
+        if (!workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
+        const doc = TextDocument.create(uri, 'twee', 0, text);
+        const options: FormatOptions = {
+          isBlock: name => workspace.isContainer(name),
+          isDedentingSubMacro: name => DEFAULT_DEDENTING.has(name.toLowerCase()),
+          filePath: workspace.formattingPath(requestedUri),
+          tagAliases: workspace.tagAliases,
+        };
+        return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
+      });
     }
 
     ctx.connection.onDocumentFormatting(formatEdits);

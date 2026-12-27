@@ -48,7 +48,7 @@ export function prepareRename(
   position: Position,
   workspace: WorkspaceModel,
 ): PrepareRenameResult | null {
-  const symbol = workspace.withNavigationScope(uri, model => resolveSymbolAtCursor(uri, position, model));
+  const symbol = workspace.withDocumentScope(uri, model => resolveSymbolAtCursor(uri, position, model));
   if (!symbol) return null;
   return { range: symbol.range, placeholder: symbol.name };
 }
@@ -67,7 +67,7 @@ export function computeRename(
 }
 
 function planRename(uri: string, position: Position, newName: string, workspace: WorkspaceModel) {
-  return workspace.withNavigationScope(uri, model => {
+  return workspace.withDocumentScope(uri, model => {
     const symbol = resolveSymbolAtCursor(uri, position, model);
     const edits = symbol ? renameSymbol(uri, symbol, newName, model) : new Map<string, RenameEdit[]>();
     return { symbol, edits, checkMedia: model === workspace };
@@ -656,7 +656,12 @@ export const renamePlugin: SpindlePlugin = {
       try {
         const { symbol, edits, checkMedia } = planRename(uri, position, newName, workspace);
         const edit = workspaceEdit(edits, ctx.documentVersion);
-        const finish = () => conflictingRenameTargets(edits, ctx.isCurrentEditTarget) ?? edit;
+        const finish = () => {
+          if (symbol?.kind === 'passage' && [...edits.keys()].some(uri => ctx.isSharedPassageSource?.(uri))) {
+            return new ResponseError(ErrorCodes.InvalidParams, 'Cannot rename: the passage source also belongs to another active compiler project.');
+          }
+          return conflictingRenameTargets(edits, ctx.isCurrentEditTarget) ?? edit;
+        };
         if (symbol?.kind === 'passage' && edits.size && checkMedia && workspace.compilerMedia.length) {
           const generation = workspace.markup.generation;
           const updated = new Map([...edits].map(([uri, changes]) => {
