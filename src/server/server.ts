@@ -7,7 +7,8 @@ import {
   MessageType,
   ShowMessageNotification,
 } from 'vscode-languageserver/node';
-import type { Disposable, FileSystemWatcher, Position } from 'vscode-languageserver/node';
+import type { Connection, DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
+  DidOpenTextDocumentParams, Disposable, FileSystemWatcher, InitializeParams, Position } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
@@ -15,12 +16,12 @@ import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { escape } from 'glob';
 import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
 import { readFormatContextSource } from '../core/workspace/format-context-source.js';
-import { canonicalSourceUri } from '../core/workspace/source-order.js';
+import { canonicalSourceUri, physicalSourcePath } from '../core/workspace/source-order.js';
 
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { loadPlugins } from '../core/plugin/plugin-loader.js';
 import { buildCapabilities } from './capabilities.js';
-import { gateConnection } from './story-format-gate.js';
+import { gateConnection, type Handler, type RegisterRequest } from './story-format-gate.js';
 import { allPlugins } from '../plugins/index.js';
 import type { SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
@@ -82,15 +83,7 @@ function realPath(path: string): string | undefined {
 
 function sourceIdentity(uri: string): string {
   const path = uriToFsPath(uri);
-  if (isAbsolute(path)) {
-    // A buffer can claim its file before the first save creates it.
-    for (let ancestor = path; ; ancestor = dirname(ancestor)) {
-      const target = realPath(ancestor);
-      if (target) return fsPathToUri(resolve(target, relative(ancestor, path)));
-      if (dirname(ancestor) === ancestor) break;
-    }
-  }
-  return canonicalSourceUri(uri);
+  return isAbsolute(path) ? fsPathToUri(physicalSourcePath(path)) : canonicalSourceUri(uri);
 }
 
 /**
@@ -114,13 +107,122 @@ export function startServer(args: string[]): void {
   const connection = hasTransport
     ? createConnection(ProposedFeatures.all)
     : createConnection(ProposedFeatures.all, process.stdin, process.stdout);
+  let session: ReturnType<typeof createProjectSession>;
+  let rootless: ReturnType<typeof routeRootlessProjects> | undefined;
+  connection.onInitialize(params => {
+    const options = (params.initializationOptions ?? {}) as Partial<SpindleConfig>;
+    const root = options.workspaceRoot ?? params.workspaceFolders?.[0]?.uri ?? params.rootUri;
+    if (root == null) {
+      rootless = routeRootlessProjects(connection, params);
+      session = rootless.drafts;
+    } else {
+      session = createProjectSession(connection, params, resolve(uriToFsPath(root)));
+    }
+    return { capabilities: session.capabilities };
+  });
+  connection.onInitialized(() => session.initialized());
+  connection.onDidOpenTextDocument(params => (rootless ?? session).open(params));
+  connection.onDidChangeTextDocument(params => (rootless ?? session).change(params));
+  connection.onDidCloseTextDocument(params => (rootless ?? session).close(params));
+  connection.onDidChangeWatchedFiles(params => {
+    for (const project of rootless?.projects() ?? [session]) project.watched(params);
+  });
+  connection.onShutdown(() => {
+    for (const project of rootless?.projects() ?? [session]) project.shutdown();
+  });
+  connection.listen();
+}
+
+/** A rootless client can have open files from several independent projects. */
+function routeRootlessProjects(connection: Connection, params: InitializeParams) {
+  type Project = ReturnType<typeof createProjectSession>;
+  type ProjectHandlers = { project: Project; handlers: Map<string, Handler> };
+  const openProjects = new Map<string, ProjectHandlers>();
+  const projectsByRoot = new Map<string | undefined, ProjectHandlers>();
+  const registeredMethods = new Set<string>();
+  const openScriptText = (uri: string) => {
+    for (const { project } of projectsByRoot.values()) {
+      const document = project.openDocument(uri);
+      if (document) return document.getText();
+    }
+  };
+  const forUri = (uri: string) => {
+    const path = uriToFsPath(sourceIdentity(uri));
+    if (!isAbsolute(path)) return getProject(undefined);
+    for (const entry of projectsByRoot.values()) {
+      if (entry.project.isCompilerMember(path)) return entry;
+    }
+    return getProject(findProjectRoot(dirname(path)));
+  };
+
+  function getProject(root: string | undefined) {
+    const existing = projectsByRoot.get(root);
+    if (existing) return existing;
+    const handlers = new Map<string, Handler>();
+    const project = createProjectSession(connection, params, root, (method, handler, register) => {
+      handlers.set(method, handler);
+      if (registeredMethods.has(method)) return;
+      registeredMethods.add(method);
+      register(async (...args) => {
+        if (method === 'onWorkspaceSymbol') {
+          const results = await Promise.all([...projectsByRoot.values()].map(entry => entry.handlers.get(method)?.(...args)));
+          return results.some(result => result !== null && result !== undefined) ? results.flatMap(result => result ?? []) : null;
+        }
+        const request = args[0] as { textDocument?: { uri: string }; arguments?: unknown[] };
+        const uri = method === 'onExecuteCommand' ? request.arguments?.[0] : request.textDocument?.uri;
+        if (typeof uri !== 'string') return null;
+        const selected = openProjects.get(uri) ?? forUri(uri);
+        return selected.handlers.get(method)?.(...args) ?? null;
+      });
+    }, openScriptText);
+    const entry = { project, handlers };
+    projectsByRoot.set(root, entry);
+    if (root !== undefined) project.initialized();
+    return entry;
+  }
+
+  function refreshScript(uri: string) {
+    const identity = sourceIdentity(uri);
+    const path = uriToFsPath(identity);
+    if (!isAbsolute(path)) return;
+    for (const { project } of projectsByRoot.values()) project.refreshOpenScript(identity, path);
+  }
+
+  return {
+    drafts: getProject(undefined).project,
+    projects: () => [...projectsByRoot.values()].map(entry => entry.project),
+    open(params: DidOpenTextDocumentParams) {
+      const { uri } = params.textDocument;
+      const entry = forUri(uri);
+      openProjects.set(uri, entry);
+      entry.project.open(params);
+      refreshScript(uri);
+    },
+    change(params: DidChangeTextDocumentParams) {
+      const { uri } = params.textDocument;
+      openProjects.get(uri)?.project.change(params);
+      refreshScript(uri);
+    },
+    close(params: DidCloseTextDocumentParams) {
+      const { uri } = params.textDocument;
+      const project = openProjects.get(uri);
+      openProjects.delete(uri);
+      project?.project.close(params);
+      refreshScript(uri);
+    },
+  };
+}
+
+function createProjectSession(connection: Connection, params: InitializeParams, workspaceRoot: string | undefined,
+  registerRequest?: RegisterRequest,
+  openScriptText?: (uri: string) => string | undefined,
+) {
   const documents = new Map<string, TextDocument>();
   const documentIdentities = new Map<string, string>();
   const editorUris = new Map<string, string>();
   const unreadableStories = new Map<string, 'format' | 'references'>();
   let workspace: WorkspaceModel;
   let activePlugins: SpindlePlugin[] = [];
-  let workspaceRoot: string | undefined;
   let projectRoot: string | undefined;
   let realWorkspaceRoot: string | undefined;
   let realProjectRoot: string | undefined;
@@ -144,167 +246,152 @@ export function startServer(args: string[]): void {
   let completeInitialScan: () => void;
   const initialScan = new Promise<void>(resolve => { completeInitialScan = resolve; });
 
-  connection.onInitialize((params) => {
-    console.error('[spindle-lsp] onInitialize called');
-    const initOptions = (params.initializationOptions ?? {}) as Partial<SpindleConfig>;
+  console.error('[spindle-lsp] onInitialize called');
+  const initOptions = (params.initializationOptions ?? {}) as Partial<SpindleConfig>;
+  if (workspaceRoot) updateProjectRoots(workspaceRoot);
+  otherRoots = (params.workspaceFolders ?? [])
+    .map(folder => resolve(uriToFsPath(folder.uri)))
+    .filter(folder => folder !== workspaceRoot);
+  watchRelativePaths = params.capabilities.workspace?.didChangeWatchedFiles?.relativePatternSupport === true;
 
-    // Determine workspace root from LSP params (try multiple sources)
-    const root =
-      (initOptions.workspaceRoot !== undefined ? uriToFsPath(initOptions.workspaceRoot) : undefined) ??
-      (params.workspaceFolders?.[0]?.uri
-        ? uriToFsPath(params.workspaceFolders[0].uri)
-        : undefined) ??
-      (params.rootUri ? uriToFsPath(params.rootUri) : undefined);
-    workspaceRoot = root === undefined ? undefined : resolve(root);
-    if (workspaceRoot) updateProjectRoots(workspaceRoot);
-    otherRoots = (params.workspaceFolders ?? [])
-      .map(folder => resolve(uriToFsPath(folder.uri)))
-      .filter(folder => folder !== workspaceRoot);
-    watchRelativePaths = params.capabilities.workspace?.didChangeWatchedFiles?.relativePatternSupport === true;
+  // Load project config from disk if we have a workspace root
+  let projectConfig: ReturnType<typeof loadConfigFromDisk> = { macros: {} };
+  try {
+    if (realWorkspaceRoot) projectConfig = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
+  } catch (error) {
+    startupConfigError = `Could not load macro config: ${(error as Error).message}`;
+    console.error('[spindle-lsp] config load failed:', error);
+  }
 
-    // Load project config from disk if we have a workspace root
-    let projectConfig: ReturnType<typeof loadConfigFromDisk> = { macros: {} };
-    try {
-      if (realWorkspaceRoot) projectConfig = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
-    } catch (error) {
-      startupConfigError = `Could not load macro config: ${(error as Error).message}`;
-      console.error('[spindle-lsp] config load failed:', error);
-    }
+  const config: SpindleConfig = {
+    disabledPlugins: initOptions.disabledPlugins,
+    diagnostics: initOptions.diagnostics,
+    workspaceRoot: realWorkspaceRoot,
+  };
 
-    const config: SpindleConfig = {
-      disabledPlugins: initOptions.disabledPlugins,
-      diagnostics: initOptions.diagnostics,
-      workspaceRoot: realWorkspaceRoot,
-    };
-
-    // Create workspace model
-    workspace = new WorkspaceModel({
-      workspaceRoot: realWorkspaceRoot,
-      diskUri: uri => {
-        const identity = documentIdentities.get(uri);
-        return identity && editorUris.get(identity) === uri ? identity : uri;
-      },
-    });
-    console.error('[spindle-lsp] workspaceRoot:', workspaceRoot ?? 'undefined');
-    const target: SpindleTarget = workspace.target;
-    console.error('[spindle-lsp] target Spindle:', target.version ? `${target.version} (${target.source})` : 'not detected');
-    if (!target.supported) {
-      const message = unsupportedVersionMessage(target);
-      console.error('[spindle-lsp] WARNING:', message);
-      // Shown once the client is connected; diagnostics (SP001) repeat it per project
-      startupWarning = `spindle-lsp: ${message}`;
-    }
-
-    // Load and filter plugins
-    activePlugins = loadPlugins(allPlugins, config);
-    console.error('[spindle-lsp] plugins loaded:', activePlugins.map(p => p.id).join(', '));
-
-    // Wait for the complete model before returning edits or deciding whether
-    // StoryData enables Spindle semantics. Foreign projects answer null
-    // (diagnostics are emptied in computeDiagnostics).
-    const model = workspace;
-    const canRunRequest = (method: string) => {
-      if (scanError || !model.initialized || !model.isSpindleProject()) return false;
-      if (EDIT_REQUESTS.has(method)) {
-        if (rescanPending) return false;
-        if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method)) return false;
-      }
-      return true;
-    };
-    const captureEditor = (uri: string) => {
-      const document = documents.get(uri);
-      const version = document?.version;
-      return () => documents.get(uri) === document && document?.version === version;
-    };
-    const pluginConnection = gateConnection(connection, async method => {
-      await initialScan;
-      if (!canRunRequest(method)) return false;
-      await model.refreshMediaDestinations();
-      return canRunRequest(method);
-    }, resolveRequestUri, (method, requestedUri, position) => {
-      if (!FORMAT_REQUESTS.has(method) && !RENAME_REQUESTS.has(method)) return;
-      const editor = openDocumentUri(requestedUri);
-      const requestedIsCurrent = captureEditor(requestedUri);
-      const aliasIsCurrent = editor && editor !== requestedUri ? captureEditor(editor) : undefined;
-      return {
-        isCurrent: () => requestedIsCurrent() && (aliasIsCurrent?.() ?? true),
-        captureDispatch(uri) {
-          const revision = scanRevision;
-          const text = model.documents.getText(uri);
-          const editorIsCurrent = captureEditor(uri);
-          return () => scanRevision === revision && canRunRequest(method)
-            && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method, position) === uri
-            && editorIsCurrent();
-        },
-      };
-    });
-
-    // Initialize each plugin with context
-    const workspaceEdit = params.capabilities.workspace?.workspaceEdit;
-    for (const plugin of activePlugins) {
-      plugin.initialize({
-        connection: pluginConnection, workspace, config,
-        canApplyEdit: params.capabilities.workspace?.applyEdit === true,
-        canCreateFile: workspaceEdit?.documentChanges === true && workspaceEdit.resourceOperations?.includes('create'),
-        projectRoot: () => realProjectRoot,
-        signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
-          ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
-        openDocument,
-        documentLanguageId: uri => documents.get(uri)?.languageId,
-        isCurrentEditTarget: uri => sourceIdentity(uri) === (documentIdentities.get(uri) ?? canonicalSourceUri(uri)),
-        ...(workspaceEdit?.documentChanges
-          ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
-      });
-    }
-
-    const refresh = params.capabilities.workspace;
-    const refreshMarkup = [
-      refresh?.semanticTokens?.refreshSupport && 'workspace/semanticTokens/refresh',
-      refresh?.inlayHint?.refreshSupport && 'workspace/inlayHint/refresh',
-    ].filter((method): method is string => typeof method === 'string');
-    const refreshLenses = refresh?.codeLens?.refreshSupport && activePlugins.some(plugin => plugin.id === 'code-lens');
-    if (refreshMarkup.length || refreshLenses) {
-      let previouslyEnabled: boolean | undefined;
-      workspace.on('modelReady', () => {
-        const enabled = !scanError && workspace.isSpindleProject();
-        // Cached results can change after edits anywhere in the model. On the
-        // initial scan, clear markup if the default Spindle features switched off.
-        const requests = (previouslyEnabled === undefined ? !enabled : enabled || previouslyEnabled)
-          ? [...refreshMarkup] : [];
-        if (refreshLenses && previouslyEnabled !== undefined && (enabled || previouslyEnabled)) {
-          requests.push('workspace/codeLens/refresh');
-        }
-        for (const method of requests) {
-          void connection.sendRequest(method).catch(() => { /* client disconnected or declined */ });
-        }
-        previouslyEnabled = enabled;
-      });
-    }
-    let spindle = workspace.isSpindleProject();
-    workspace.on('storyFormatChanged', (format: StoryFormat) => {
-      // Report changes to feature availability.
-      if (format.isSpindle === spindle) return;
-      spindle = format.isSpindle;
-      if (format.isSpindle) {
-        console.error('[spindle-lsp] story format is Spindle; language features enabled');
-      } else if (format.name !== undefined) {
-        console.error(`[spindle-lsp] story format "${format.name}" is not Spindle; language features disabled`);
-      } else {
-        console.error('[spindle-lsp] story format undetermined; language features disabled');
-      }
-    });
-
-    // Load user-defined macros from project config
-    if (Object.keys(projectConfig.macros).length > 0) {
-      workspace.macros.loadConfig(projectConfig.macros);
-      startupSchemaErrors = workspace.macros.configuredSchemaErrors();
-      console.error('[spindle-lsp] loaded config macros:', Object.keys(projectConfig.macros).length);
-    }
-
-    return {
-      capabilities: buildCapabilities(activePlugins),
-    };
+  // Create workspace model
+  workspace = new WorkspaceModel({
+    workspaceRoot: realWorkspaceRoot,
+    diskUri: uri => {
+      const identity = documentIdentities.get(uri);
+      return identity && editorUris.get(identity) === uri ? identity : uri;
+    },
   });
+  console.error('[spindle-lsp] workspaceRoot:', workspaceRoot ?? 'undefined');
+  const target: SpindleTarget = workspace.target;
+  console.error('[spindle-lsp] target Spindle:', target.version ? `${target.version} (${target.source})` : 'not detected');
+  if (!target.supported) {
+    const message = unsupportedVersionMessage(target);
+    console.error('[spindle-lsp] WARNING:', message);
+    // Shown once the client is connected; diagnostics (SP001) repeat it per project
+    startupWarning = `spindle-lsp: ${message}`;
+  }
+
+  // Load and filter plugins
+  activePlugins = loadPlugins(allPlugins, config);
+  console.error('[spindle-lsp] plugins loaded:', activePlugins.map(p => p.id).join(', '));
+
+  // Wait for the complete model before returning edits or deciding whether
+  // StoryData enables Spindle semantics. Foreign projects answer null
+  // (diagnostics are emptied in computeDiagnostics).
+  const model = workspace;
+  const canRunRequest = (method: string) => {
+    if (scanError || !model.initialized || !model.isSpindleProject()) return false;
+    if (EDIT_REQUESTS.has(method)) {
+      if (rescanPending) return false;
+      if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method)) return false;
+    }
+    return true;
+  };
+  const captureEditor = (uri: string) => {
+    const document = documents.get(uri);
+    const version = document?.version;
+    return () => documents.get(uri) === document && document?.version === version;
+  };
+  const pluginConnection = gateConnection(connection, async method => {
+    await initialScan;
+    if (!canRunRequest(method)) return false;
+    await model.refreshMediaDestinations();
+    return canRunRequest(method);
+  }, resolveRequestUri, (method, requestedUri, position) => {
+    if (!FORMAT_REQUESTS.has(method) && !RENAME_REQUESTS.has(method)) return;
+    const editor = openDocumentUri(requestedUri);
+    const requestedIsCurrent = captureEditor(requestedUri);
+    const aliasIsCurrent = editor && editor !== requestedUri ? captureEditor(editor) : undefined;
+    return {
+      isCurrent: () => requestedIsCurrent() && (aliasIsCurrent?.() ?? true),
+      captureDispatch(uri) {
+        const revision = scanRevision;
+        const text = model.documents.getText(uri);
+        const editorIsCurrent = captureEditor(uri);
+        return () => scanRevision === revision && canRunRequest(method)
+          && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method, position) === uri
+          && editorIsCurrent();
+      },
+    };
+  }, registerRequest);
+
+  // Initialize each plugin with context
+  const workspaceEdit = params.capabilities.workspace?.workspaceEdit;
+  for (const plugin of activePlugins) {
+    plugin.initialize({
+      connection: pluginConnection, workspace, config,
+      canApplyEdit: params.capabilities.workspace?.applyEdit === true,
+      canCreateFile: workspaceEdit?.documentChanges === true && workspaceEdit.resourceOperations?.includes('create'),
+      projectRoot: () => realProjectRoot,
+      signatureLabelOffsetSupport: params.capabilities.textDocument?.signatureHelp
+        ?.signatureInformation?.parameterInformation?.labelOffsetSupport,
+      openDocument,
+      documentLanguageId: uri => documents.get(uri)?.languageId,
+      isCurrentEditTarget: uri => sourceIdentity(uri) === (documentIdentities.get(uri) ?? canonicalSourceUri(uri)),
+      ...(workspaceEdit?.documentChanges
+        ? { documentVersion: (uri: string) => documents.get(uri)?.version ?? null } : {}),
+    });
+  }
+
+  const refresh = params.capabilities.workspace;
+  const refreshMarkup = [
+    refresh?.semanticTokens?.refreshSupport && 'workspace/semanticTokens/refresh',
+    refresh?.inlayHint?.refreshSupport && 'workspace/inlayHint/refresh',
+  ].filter((method): method is string => typeof method === 'string');
+  const refreshLenses = refresh?.codeLens?.refreshSupport && activePlugins.some(plugin => plugin.id === 'code-lens');
+  if (refreshMarkup.length || refreshLenses) {
+    let previouslyEnabled: boolean | undefined;
+    workspace.on('modelReady', () => {
+      const enabled = !scanError && workspace.isSpindleProject();
+      // Cached results can change after edits anywhere in the model. On the
+      // initial scan, clear markup if the default Spindle features switched off.
+      const requests = (previouslyEnabled === undefined ? !enabled : enabled || previouslyEnabled)
+        ? [...refreshMarkup] : [];
+      if (refreshLenses && previouslyEnabled !== undefined && (enabled || previouslyEnabled)) {
+        requests.push('workspace/codeLens/refresh');
+      }
+      for (const method of requests) {
+        void connection.sendRequest(method).catch(() => { /* client disconnected or declined */ });
+      }
+      previouslyEnabled = enabled;
+    });
+  }
+  let spindle = workspace.isSpindleProject();
+  workspace.on('storyFormatChanged', (format: StoryFormat) => {
+    // Report changes to feature availability.
+    if (format.isSpindle === spindle) return;
+    spindle = format.isSpindle;
+    if (format.isSpindle) {
+      console.error('[spindle-lsp] story format is Spindle; language features enabled');
+    } else if (format.name !== undefined) {
+      console.error(`[spindle-lsp] story format "${format.name}" is not Spindle; language features disabled`);
+    } else {
+      console.error('[spindle-lsp] story format undetermined; language features disabled');
+    }
+  });
+
+  // Load user-defined macros from project config
+  if (Object.keys(projectConfig.macros).length > 0) {
+    workspace.macros.loadConfig(projectConfig.macros);
+    startupSchemaErrors = workspace.macros.configuredSchemaErrors();
+    console.error('[spindle-lsp] loaded config macros:', Object.keys(projectConfig.macros).length);
+  }
 
   function registerWatchers(watchers: FileSystemWatcher[]): Promise<Disposable | undefined> {
     return connection.client.register(DidChangeWatchedFilesNotification.type, { watchers })
@@ -315,7 +402,7 @@ export function startServer(args: string[]): void {
     if (!watchRelativePaths) return;
     const previous = projectWatcher;
     const watchers = [...compilerWatchers];
-    if (realProjectRoot && realProjectRoot !== workspaceRoot) {
+    if (realProjectRoot && (registerRequest || realProjectRoot !== workspaceRoot)) {
       const baseUri = fsPathToUri(realProjectRoot);
       watchers.push(...SOURCE_WATCH_PATTERNS.map(pattern => ({ globPattern: { baseUri, pattern } })));
     }
@@ -390,7 +477,7 @@ export function startServer(args: string[]): void {
     }).catch(() => { /* The client may already have disconnected. */ });
   }
 
-  connection.onInitialized(() => {
+  function initialized(): void {
     if (startupConfigError) showError(startupConfigError);
     showSchemaErrors(startupSchemaErrors);
     if (startupWarning) {
@@ -398,7 +485,9 @@ export function startServer(args: string[]): void {
         type: MessageType.Warning, message: startupWarning,
       }).catch(() => { /* The client may already have disconnected. */ });
     }
-    const watchers: FileSystemWatcher[] = SOURCE_WATCH_PATTERNS.map(globPattern => ({ globPattern }));
+    const relativeProjectWatchers = registerRequest !== undefined && watchRelativePaths;
+    const watchers: FileSystemWatcher[] = relativeProjectWatchers ? []
+      : SOURCE_WATCH_PATTERNS.map(globPattern => ({ globPattern }));
     if (realWorkspaceRoot && watchRelativePaths) {
       for (let dir = realWorkspaceRoot; dirname(dir) !== dir;) {
         dir = dirname(dir);
@@ -407,7 +496,10 @@ export function startServer(args: string[]): void {
         });
       }
     }
-    void registerWatchers(watchers);
+    // Rootless clients without relative patterns share one global registration.
+    if (watchers.length && (!registerRequest || !workspaceRoot || relativeProjectWatchers)) {
+      void registerWatchers(watchers);
+    }
     watchProjectRoot();
     watchWorkspaceManifests();
 
@@ -417,7 +509,7 @@ export function startServer(args: string[]): void {
         if (scanRevision === 0) void scanWorkspace();
       });
     }
-  });
+  }
 
   // --- Document synchronization ---
 
@@ -479,6 +571,7 @@ export function startServer(args: string[]): void {
   /** The selected model excludes independently marked and separately declared projects. */
   function belongsToModel(fsPath: string): boolean {
     if (!isAbsolute(fsPath)) return true;
+    if (registerRequest && !workspaceRoot) return false;
     if (isInOtherWorkspace(fsPath, workspaceRoot)) return false;
     if (!workspaceRoot || !projectRoot || !realProjectRoot) return true;
 
@@ -488,7 +581,8 @@ export function startServer(args: string[]): void {
     const realDirectory = target ? dirname(target) : realPath(directory) ?? directory;
     if (isInOtherWorkspace(target ?? realDirectory, realWorkspaceRoot, true)) return false;
     if (compilerPaths?.has(target ?? fsPath)) return true;
-    if (compilerContextPaths.has(target ?? fsPath)) return false;
+    const output = compilerProject?.output;
+    if (output === fsPath || output === (target ?? fsPath) || compilerContextPaths.has(target ?? fsPath)) return false;
     if (compilerPaths) return false;
     if (realDirectory !== directory && isWithin(directory, workspaceRoot)
       && findProjectRoot(directory, projectRoot) !== projectRoot) return false;
@@ -529,7 +623,7 @@ export function startServer(args: string[]): void {
     updateFormatContext();
   }
 
-  connection.onDidOpenTextDocument(({ textDocument }) => {
+  function open({ textDocument }: DidOpenTextDocumentParams): void {
     if (!workspace) return;
     const doc = TextDocument.create(
       textDocument.uri,
@@ -541,9 +635,9 @@ export function startServer(args: string[]): void {
     const identity = sourceIdentity(doc.uri);
     documentIdentities.set(doc.uri, identity);
     syncEditorDocument(doc, identity);
-  });
+  }
 
-  connection.onDidChangeTextDocument(({ textDocument, contentChanges }) => {
+  function change({ textDocument, contentChanges }: DidChangeTextDocumentParams): void {
     const existing = documents.get(textDocument.uri);
     if (existing) {
       const updated = TextDocument.update(
@@ -558,9 +652,9 @@ export function startServer(args: string[]): void {
       documentIdentities.set(updated.uri, identity);
       syncEditorDocument(updated, identity);
     }
-  });
+  }
 
-  connection.onDidCloseTextDocument(({ textDocument }) => {
+  function close({ textDocument }: DidCloseTextDocumentParams): void {
     documents.delete(textDocument.uri);
     const identity = documentIdentities.get(textDocument.uri);
     documentIdentities.delete(textDocument.uri);
@@ -576,7 +670,7 @@ export function startServer(args: string[]): void {
     editorUris.delete(identity);
     if (identity !== textDocument.uri) workspace.documents.close(textDocument.uri);
     refreshDiskDocument(identity, uriToFsPath(identity));
-  });
+  }
 
   // --- File watcher events ---
 
@@ -590,7 +684,10 @@ export function startServer(args: string[]): void {
     unreadableStories.delete(uri);
     const story = isStorySource(fsPath);
     try {
-      if (!story) return readRegularFile(fsPath);
+      if (!story) {
+        const compilerScript = compilerPaths?.get(fsPath) === 'script';
+        return (compilerScript ? openScriptText?.(uri) : undefined) ?? readRegularFile(fsPath, undefined, compilerScript);
+      }
       const text = readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject));
       // A skipped source can still contain references the compiler will load.
       if (text === undefined) unreadableStories.set(uri, 'references');
@@ -620,6 +717,10 @@ export function startServer(args: string[]): void {
       workspace.documents.close(uri);
     }
     updateFormatContext();
+  }
+
+  function refreshOpenScript(uri: string, path: string): void {
+    if (compilerPaths?.get(path) === 'script' && !editorUris.has(uri)) refreshDiskDocument(uri, path);
   }
 
   /** Re-read the project config and replace the user macro overrides. */
@@ -723,7 +824,7 @@ export function startServer(args: string[]): void {
     }));
   }
 
-  connection.onDidChangeWatchedFiles(({ changes }) => {
+  function watched({ changes }: DidChangeWatchedFilesParams): void {
     if (!workspace) return;
 
     let configChanged = false;
@@ -792,16 +893,17 @@ export function startServer(args: string[]): void {
     if (manifestPatternsChanged) watchWorkspaceManifests();
     const macrosChanged = configChanged && reloadProjectConfig();
     if (macrosChanged || versionChanged) workspace.refresh();
-  });
+  }
 
-  // --- Lifecycle ---
-
-  connection.onShutdown(() => {
+  function shutdown(): void {
     for (const plugin of activePlugins) {
       plugin.dispose?.();
     }
-    workspace?.dispose();
-  });
+    workspace.dispose();
+  }
 
-  connection.listen();
+  return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, openDocument, refreshOpenScript,
+    watched, shutdown,
+    isCompilerMember: (path: string) => compilerPaths?.has(path),
+  };
 }

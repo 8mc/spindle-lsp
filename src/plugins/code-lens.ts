@@ -2,7 +2,7 @@ import type { Range, WidgetDef } from '../core/types.js';
 import { splitLines } from '../core/text.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
-import { workspaceMacroHeads } from '../core/markup/macro-heads.js';
+import { documentMacroHeads } from '../core/markup/macro-heads.js';
 import { documentPassageRefs, importedPassageRefs } from '../core/markup/passage-refs.js';
 
 // ---------------------------------------------------------------------------
@@ -56,38 +56,11 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     if (sameLine) sameLine.push(widget);
     else widgetsByLine.set(line, [widget]);
   }
-  const widgetCounts = new Map<string, number>();
-  const effective = new Set(workspace.getEffectiveAuthoredPassages());
-  let bracketLinkCount = 0;
-  const passageCounts = new Map<string, number>();
-  const countReference = ({ name }: { name: string }) => passageCounts.set(name, (passageCounts.get(name) ?? 0) + 1);
-  for (const docUri of workspace.documents.getUris()) {
-    const doc = workspace.markup.get(docUri);
-    if (!doc) continue;
-    for (const passage of doc.passages) {
-      if (effective.has(passage.passage)) bracketLinkCount += passage.bracketLinks.length;
-    }
-    documentPassageRefs(doc).forEach(countReference);
-  }
-  for (const ref of importedPassageRefs(workspace)) countReference(ref);
-  for (const { name } of widgets) {
-    if (!workspace.getEffectiveMacro(name)) {
-      const key = name.toLowerCase();
-      widgetCounts.set(key, workspace.widgets.importedUsageCount(key) + (key === 'link' ? bracketLinkCount : 0));
-    }
-  }
-  // Aggregate once for all widget lenses, using the tooling's invocation attribution.
-  if (widgetCounts.size > 0) {
-    for (const { head } of workspaceMacroHeads(workspace)) {
-      if (!head.invocation || head.closing || !effective.has(head.passage.passage)) continue;
-      const name = head.name.toLowerCase();
-      const count = widgetCounts.get(name);
-      if (count !== undefined) widgetCounts.set(name, count + 1);
-    }
-  }
-
   const headers = new Map(workspace.passages.getPassagesInDocument(uri)
     .map(passage => [passage.headerEnd.start.line, passage]));
+  const counts = projectCounts(workspace);
+  const passageCounts = headers.size ? counts.passages() : undefined;
+  const widgetCounts = widgets.length ? counts.widgets() : undefined;
   for (let lineNum = 0; lineNum < lines.length; lineNum++) {
 
     // --- Passage headers ---
@@ -97,7 +70,7 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
       if (passageName === 'StoryData') continue;
 
       // references only: a name declared twice is two declarations, not references
-      const refCount = passageCounts.get(passageName) ?? 0;
+      const refCount = passageCounts?.get(passageName) ?? 0;
 
       addLens(lineNum, `${refCount} reference${refCount !== 1 ? 's' : ''}`, header.headerEnd);
       continue;
@@ -106,7 +79,9 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
     // --- Widget definitions ---
     const sameLine = widgetsByLine.get(lineNum) ?? [];
     for (const widget of sameLine) {
-      const usageCount = widgetCounts.get(widget.name.toLowerCase()) ?? 0;
+      const key = widget.name.toLowerCase();
+      const usageCount = workspace.getEffectiveMacro(key) ? 0
+        : (widgetCounts?.get(key) ?? 0) + workspace.widgets.importedUsageCount(key);
       const title = `${usageCount} usage${usageCount !== 1 ? 's' : ''}`;
       if (sameLine.length > 1) addLens(lineNum, `${widget.name}: ${title}`, {
         start: widget.range.start,
@@ -125,6 +100,59 @@ export function computeCodeLenses(uri: string, workspace: WorkspaceModel): CodeL
   }
 
   return lenses;
+}
+
+const projectCountCache = new WeakMap<WorkspaceModel, ReturnType<typeof createProjectCounts>>();
+
+function projectCounts(workspace: WorkspaceModel) {
+  const generation = workspace.markup.generation;
+  let counts = projectCountCache.get(workspace);
+  if (counts?.generation !== generation) {
+    counts = createProjectCounts(workspace, generation);
+    projectCountCache.set(workspace, counts);
+  }
+  return counts;
+}
+
+function createProjectCounts(workspace: WorkspaceModel, generation: number) {
+  let passageCounts: Map<string, number> | undefined;
+  let widgetCounts: Map<string, number> | undefined;
+  const increment = (counts: Map<string, number>, name: string, amount = 1) =>
+    counts.set(name, (counts.get(name) ?? 0) + amount);
+  return {
+    generation,
+    passages() {
+      if (passageCounts) return passageCounts;
+      const counts = new Map<string, number>();
+      for (const uri of workspace.documents.getUris()) {
+        const doc = workspace.markup.get(uri);
+        if (doc) for (const { name } of documentPassageRefs(doc)) increment(counts, name);
+      }
+      for (const { name } of importedPassageRefs(workspace)) increment(counts, name);
+      return passageCounts = counts;
+    },
+    widgets() {
+      if (widgetCounts) return widgetCounts;
+      const counts = new Map<string, number>();
+      const effective = new Set(workspace.getEffectiveAuthoredPassages());
+      const countBracketLinks = workspace.widgets.getWidget('link') !== undefined && !workspace.getEffectiveMacro('link');
+      for (const uri of workspace.documents.getUris()) {
+        const doc = workspace.markup.get(uri);
+        if (!doc) continue;
+        for (const head of documentMacroHeads(doc)) {
+          if (head.invocation && !head.closing && effective.has(head.passage.passage)) {
+            increment(counts, head.name.toLowerCase());
+          }
+        }
+        if (countBracketLinks) {
+          for (const passage of doc.passages) {
+            if (effective.has(passage.passage)) increment(counts, 'link', passage.bracketLinks.length);
+          }
+        }
+      }
+      return widgetCounts = counts;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------

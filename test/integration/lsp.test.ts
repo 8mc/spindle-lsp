@@ -720,7 +720,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Spawn the server, run initialize/initialized, and return a session. */
 async function startLsp(
-  rootDir: string,
+  rootDir: string | null,
   initializationOptions: Record<string, unknown> = {},
   capabilities: Record<string, unknown> = {},
   folders?: string[],
@@ -768,7 +768,7 @@ async function startLsp(
 
   await conn.sendRequest('initialize', {
     processId: process.pid,
-    rootUri: pathToFileURL(rootDir).toString(),
+    rootUri: rootDir === null ? null : pathToFileURL(rootDir).toString(),
     capabilities,
     initializationOptions,
     workspaceFolders: folders?.map(root => ({ uri: pathToFileURL(root).href, name: root })),
@@ -1295,6 +1295,149 @@ describe('Integration: LSP server over stdio', () => {
       expect(edit.changes?.[uri]).toContainEqual(expect.objectContaining({ newText: '"start":"Arrival",' }));
       expect(edit.changes?.[draft]).toBeUndefined();
     }
+  });
+
+  it.each([
+    { existing: true, linked: false }, { existing: false, linked: false }, { existing: false, linked: true },
+  ])('excludes generated Twee at startup and on watcher events (#605, existing=$existing, linked=$linked)', async ({ existing, linked }) => {
+    const story = '::  Start\n[[Hall]]\n:: Hall\n';
+    const generated = ':: StoryData\n{"format":"SugarCube"}\n:: Hall\n';
+    const outputPath = linked ? 'output/compiled.twee' : 'compiled.twee';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': JSON.stringify({ output: linked ? 'linked/compiled.twee' : outputPath }), 'story.tw': story,
+    });
+    if (linked) {
+      mkdirSync(join(dir, 'output'));
+      symlinkSync(join(dir, 'output'), join(dir, 'linked'), 'dir');
+    }
+    if (existing) writeFileSync(join(dir, outputPath), generated);
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const output = uriFor(dir, outputPath);
+    await didOpen(session, uri, story);
+    const verify = async () => {
+      expect(await session.conn.sendRequest('textDocument/formatting', {
+        textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+      })).toEqual([expect.objectContaining({ newText: story.replace('::  ', ':: ') })]);
+      expect(await session.conn.sendRequest('textDocument/definition', {
+        textDocument: { uri }, position: { line: 1, character: 3 },
+      })).toMatchObject({ uri });
+    };
+    await verify();
+    writeFileSync(join(dir, outputPath), generated + 'New output\n');
+    await watchedFileChanged(session, output, existing ? 2 : 1);
+    await verify();
+    await didOpen(session, output, generated);
+    await verify();
+  });
+
+  it('does not navigate or rename across the compiler story and an untitled draft (#606)', async () => {
+    const story = ':: Start\n[[Hall]]\n:: Hall\n';
+    const dir = makeTempWorkspace({ 'twee-ts.config.json': '{"sources":["story.tw"]}', 'story.tw': story });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const draft = 'untitled:Draft';
+    await didOpen(session, uri, story);
+    await didOpen(session, draft, story);
+    const position = { line: 1, character: 3 };
+    for (const target of [uri, draft]) {
+      expect(await session.conn.sendRequest('textDocument/definition', {
+        textDocument: { uri: target }, position,
+      })).toMatchObject({ uri: target });
+      const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+        textDocument: { uri: target }, position, newName: 'Atrium',
+      });
+      expect(Object.keys(edit.changes ?? {})).toEqual([target]);
+      expect(edit.changes?.[target]).toHaveLength(2);
+    }
+    expect(await documentSymbolNames(session, draft)).toEqual(['Start', 'Hall']);
+  });
+
+  it('resolves and renames a draft’s local widgets and variables in a compiler project (#606)', async () => {
+    const story = ':: StoryVariables\n$target = 0\n:: Start\n';
+    const dir = makeTempWorkspace({ 'twee-ts.config.json': '{"sources":["story.tw"]}', 'story.tw': story });
+    const session = await startLsp(dir);
+    const uri = 'untitled:Draft';
+    const textDocument = { uri };
+    await didOpen(session, uri, ':: StoryVariables\n$value = 1\n:: StoryInit\n{widget "card"}Card{/widget}\n:: Start\n{card}\n{$value}\n');
+    const widget = { line: 5, character: 3 };
+    expect(await session.conn.sendRequest('textDocument/definition', { textDocument, position: widget })).toMatchObject({ uri });
+    for (const [position, newName] of [[widget, 'tile'], [{ line: 6, character: 4 }, 'target']] as const) {
+      const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', { textDocument, position, newName });
+      expect(Object.keys(edit.changes ?? {})).toEqual([uri]);
+      expect(edit.changes?.[uri]).toHaveLength(2);
+    }
+  });
+
+  it('scopes a rootless session to each file’s project and loads unopened StoryData (#607)', async () => {
+    const story = '::  Start\n[[Hall]]\n:: Hall\n';
+    const first = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story });
+    const second = makeTempWorkspace({
+      'package.json': '{}', 'story.tw': story, 'meta.tw': ':: StoryData\n{"format":"SugarCube"}\n',
+    });
+    const firstUri = uriFor(first, 'story.tw');
+    const secondUri = uriFor(second, 'story.tw');
+    const session = await startLsp(null);
+    await didOpen(session, firstUri, story);
+    await didOpen(session, secondUri, story);
+    const format = (uri: string) => session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    expect(await format(secondUri)).toBeNull();
+    expect(await format(firstUri)).toEqual([expect.objectContaining({ newText: story.replace('::  ', ':: ') })]);
+    const meta = join(second, 'meta.tw');
+    writeFileSync(meta, ':: StoryData\n{"format":"Spindle"}\n');
+    await watchedFileChanged(session, uriFor(second, 'meta.tw'), 2);
+    for (const uri of [firstUri, secondUri]) {
+      const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+        textDocument: { uri }, position: { line: 1, character: 3 }, newName: 'Atrium',
+      });
+      expect(Object.keys(edit.changes ?? {})).toEqual([uri]);
+      expect(edit.changes?.[uri]).toHaveLength(2);
+    }
+  });
+
+  it('uses compiler-selected UTF-16 JavaScript on disk and prefers the editor buffer (#610)', async () => {
+    const story = ':: StoryVariables\n:: Start\n{hello}\n';
+    const macro = 'Story.defineMacro({name:"hello",render(){return "Hello";}});';
+    const dir = makeTempWorkspace({ 'twee-ts.config.json': '{"sources":["story.tw","macro.js"]}', 'story.tw': story });
+    writeFileSync(join(dir, 'macro.js'), '\uFEFF' + macro, 'utf16le');
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const script = uriFor(dir, 'macro.js');
+    await didOpen(session, uri, story);
+    await session.waitForDiagnostics(uri, lacksCode('SP100'));
+    const opened = session.publishes.length;
+    await didOpen(session, script, '', 'javascript');
+    await session.waitForDiagnostics(uri, hasCode('SP100'), opened);
+    const closed = session.publishes.length;
+    await didClose(session, script);
+    await session.waitForDiagnostics(uri, lacksCode('SP100'), closed);
+  });
+
+  it('uses an already open external compiler script in a rootless project (#607, #610)', async () => {
+    const story = ':: StoryVariables\n:: Start\n{hello}\n';
+    const outside = makeTempWorkspace({ 'package.json': '{}', 'macro.js': '' });
+    const dir = makeTempWorkspace({
+      'story.tw': story,
+      'twee-ts.config.json': JSON.stringify({ sources: ['story.tw', join(outside, 'macro.js')] }),
+    });
+    const session = await startLsp(null);
+    const script = uriFor(outside, 'macro.js');
+    const uri = uriFor(dir, 'story.tw');
+    const macro = 'Story.defineMacro({name:"hello",render(){return "Hello";}});';
+    await didOpen(session, script, macro, 'javascript');
+    await didOpen(session, uri, story);
+    expect(await session.waitForDiagnostics(uri, () => true).then(items => items.map(item => item.code))).not.toContain('SP100');
+    const beforeChange = session.publishes.length;
+    await didChangeFull(session, script, 2, '');
+    await session.waitForDiagnostics(uri, hasCode('SP100'), beforeChange);
+    const beforeRestore = session.publishes.length;
+    await didChangeFull(session, script, 3, macro);
+    await session.waitForDiagnostics(uri, lacksCode('SP100'), beforeRestore);
+    const beforeClose = session.publishes.length;
+    await didClose(session, script);
+    await session.waitForDiagnostics(uri, hasCode('SP100'), beforeClose);
   });
 
   it('gates editor formatting when compiler-selected StoryData is UTF-16 (#601)', async () => {

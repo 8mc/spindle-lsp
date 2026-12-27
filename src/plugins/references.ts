@@ -29,6 +29,11 @@ export function findReferences(
   workspace: WorkspaceModel,
   includeDeclaration: boolean,
 ): ReferenceLocation[] {
+  return workspace.withNavigationScope(uri, model => referencesAt(uri, position, model, includeDeclaration)
+    .filter(reference => model.sharesStoryScope(uri, reference.uri)));
+}
+
+function referencesAt(uri: string, position: Position, workspace: WorkspaceModel, includeDeclaration: boolean): ReferenceLocation[] {
   const header = workspace.passages.nameAt(uri, position);
   if (header) return findPassageReferences(header.name, workspace, includeDeclaration);
 

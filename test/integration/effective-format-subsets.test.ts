@@ -128,6 +128,46 @@ it('excludes generated StoryData from batch context when the config leaves sourc
   expect(readFileSync(join(directory, 'compiled.twee'), 'utf8')).toBe(generated);
 });
 
+it('uses compiler excludes with a default source directory (#609)', async () => {
+  const story = metadata('SugarCube') + '::  Start\n';
+  writeFileSync(join(directory, 'story.tw'), story);
+  writeFileSync(join(directory, 'z-draft.tw'), metadata('Spindle'));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"exclude":["z-draft.tw"]}');
+  const compiled = await compile({ ...loadConfig(directory), sources: [directory], outputMode: 'twee3' });
+  expect(compiled.story.twine2.format).toBe('SugarCube');
+  for (const selection of [[], ['story.tw'], ['.'], ['*.tw']]) {
+    const result = cli('format', '--check', ...selection);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain(skipped);
+  }
+});
+
+it.each(['nested', 'dist'])('keeps %s out of implicit compiler context (#609)', folder => {
+  const nested = join(directory, folder);
+  mkdirSync(nested);
+  if (folder === 'nested') writeFileSync(join(nested, 'package.json'), '{}');
+  writeFileSync(join(nested, 'z-foreign.tw'), metadata('SugarCube') + '::  Start\n');
+  writeFileSync(join(directory, 'story.tw'), metadata('Spindle') + '::  Start\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"exclude":["draft.tw"]}');
+  for (const selection of [[], ['story.tw']]) {
+    const result = cli('format', '--check', ...selection);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain('story.tw');
+    expect(result.stderr).not.toContain(skipped);
+  }
+  expect(cli('format', '--check', `${folder}/z-foreign.tw`).stderr).toContain(skipped);
+});
+
+it.each(['utf16le', 'utf16be'])('discovers compiler-selected macros in %s JavaScript (#610)', async encoding => {
+  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Start\n{hello}\n');
+  const bytes = Buffer.from('\uFEFFStory.defineMacro({name:"hello",render(){return "Hello";}});', 'utf16le');
+  writeFileSync(join(directory, 'macro.js'), encoding === 'utf16be' ? bytes.swap16() : bytes);
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","macro.js"]}');
+  const result = cli('check', '--format=json', 'story.tw');
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).not.toContain('Unknown macro {hello}');
+});
+
 it.each(['utf16le', 'utf16be'])('blocks writes when compiler StoryData is %s (#601)', async encoding => {
   const story = '::  Start\n';
   writeFileSync(join(directory, 'story.tw'), story);

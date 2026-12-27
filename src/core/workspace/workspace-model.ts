@@ -293,6 +293,29 @@ export class WorkspaceModel extends EventEmitter {
     return !this.compilerSources || this.isCompilerStorySource(uri);
   }
 
+  private isCompilerDraft(uri: string): boolean {
+    return this.compilerSources !== undefined && !/^file:/i.test(uri);
+  }
+
+  /** File-backed compiler context and individual untitled buffers have separate edit scopes. */
+  sharesStoryScope(uri: string, other: string): boolean {
+    return uri === other || (!this.isCompilerDraft(uri) && !this.isCompilerDraft(other));
+  }
+
+  /** Use the draft's own effective passages, widgets and variables for navigation. */
+  withNavigationScope<T>(uri: string, read: (workspace: WorkspaceModel) => T): T {
+    const text = this.documents.getText(uri);
+    if (text === undefined || !this.isCompilerDraft(uri)) return read(this);
+    const draft = new WorkspaceModel({ tagAliases: this.tagAliases });
+    try {
+      this._macros.copyConfigurationTo(draft._macros);
+      draft.initialize(new Map([[uri, text]]));
+      return read(draft);
+    } finally {
+      draft.dispose();
+    }
+  }
+
   isCompilerHtmlSource(uri: string): boolean {
     const disk = this.diskUri(uri);
     return !!this.compilerProject?.sourcePaths && disk.startsWith('file:')
@@ -390,7 +413,11 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   hasPassageName(name: string): boolean {
-    return this.passages.getPassage(name) !== undefined || this.getEffectiveImportedPassage(name) !== undefined
+    return this.passages.getPassage(name) !== undefined || this.hasCompilerPassageName(name);
+  }
+
+  hasCompilerPassageName(name: string): boolean {
+    return this.getEffectiveImportedPassage(name) !== undefined
       || (this.compilerProject?.compilerOwnedNames?.has(name) ?? false) || this.compilerMedia.some(passage => passage.name === name);
   }
 
@@ -411,7 +438,7 @@ export class WorkspaceModel extends EventEmitter {
         && (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script');
       const imported = this.importedSources.get(uri);
       return {
-        authored: this.passages.getPassagesInDocument(uri)
+        authored: this.isCompilerDraft(uri) ? [] : this.passages.getPassagesInDocument(uri)
           .filter(passage => passage.name !== 'StoryData' || this.includesStoryData(uri)),
         scriptUri: script ? uri : undefined,
         imported: imported && { uri, passages: imported },
