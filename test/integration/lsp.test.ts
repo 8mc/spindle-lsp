@@ -1695,6 +1695,23 @@ describe('Integration: LSP server over stdio', () => {
     })).rejects.toThrow('another active compiler project');
   });
 
+  it('refuses passage rename when it would rewrite a shared link to a different project’s passage (#627)', async () => {
+    const story = ':: Hall\n';
+    const shared = makeTempWorkspace({ 'chapter.tw': ':: Chapter\n[[Hall]]\n' });
+    const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
+    const first = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+    const second = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+    const session = await startLsp(null);
+    for (const dir of [first, second]) {
+      const uri = uriFor(dir, 'story.tw');
+      await didOpen(session, uri, story);
+      expect(await documentSymbolNames(session, uri)).toEqual(['Hall']);
+    }
+    await expect(session.conn.sendRequest('textDocument/rename', {
+      textDocument: { uri: uriFor(first, 'story.tw') }, position: { line: 0, character: 4 }, newName: 'New Hall',
+    })).rejects.toThrow('another active compiler project');
+  });
+
   it('retires an empty rootless project after its last marker is removed (#613)', async () => {
     const dir = makeTempWorkspace({ 'package.json': '{}', 'unopened.tw': ':: Unopened\n{unknownmacro}\n' });
     mkdirSync(join(dir, 'nested'));

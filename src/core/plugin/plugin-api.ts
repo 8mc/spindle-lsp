@@ -47,7 +47,7 @@ export interface PluginContext {
   isCurrentEditTarget?(uri: string): boolean;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
-  /** Whether another active compiler project uses this passage declaration. */
+  /** Whether another active compiler project uses this Twee source. */
   isSharedPassageSource?(uri: string): boolean;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */
   documentVersion?(uri: string): number | null;
