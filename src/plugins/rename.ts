@@ -326,7 +326,8 @@ function preserveEntryPassage(
     }
     return;
   }
-  const declarations = workspace.passages.getPassages('StoryData');
+  const declarations = workspace.passages.getPassages('StoryData')
+    .filter(passage => workspace.includesStoryData(passage.uri));
   const effective = declarations.at(-1);
   if (!effective) {
     if (oldName !== 'Start') return;

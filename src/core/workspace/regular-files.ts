@@ -21,7 +21,7 @@ export function isRegularFile(path: string): boolean {
  * the descriptor; fstat and read then refer to the same opened file.
  * Explicit file symlinks retain the caller's opt-in behavior.
  */
-export function readRegularFile(path: string, inspectInvalidUtf8?: (text: string) => void): string {
+export function readRegularFile(path: string, inspectInvalidUtf8?: (bytes: Buffer) => void): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     return readRegularDescriptor(fd, path, inspectInvalidUtf8);
@@ -30,13 +30,13 @@ export function readRegularFile(path: string, inspectInvalidUtf8?: (text: string
   }
 }
 
-function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (text: string) => void): string {
+function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (bytes: Buffer) => void): string {
   if (!fstatSync(fd).isFile()) throw new Error(`Expected a regular file: ${path}`);
   const bytes = readFileSync(fd);
   try {
     return utf8.decode(bytes);
   } catch (error) {
-    inspectInvalidUtf8?.(bytes.toString('utf8'));
+    inspectInvalidUtf8?.(bytes);
     throw new Error(`Invalid UTF-8 in ${path}`, { cause: error });
   }
 }

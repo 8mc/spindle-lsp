@@ -2,8 +2,8 @@ import { builtinMacros, indexStrictCodeEnds, isBlockMacro, pieceOffset, type Lin
 import type { Passage, Range } from '../types.js';
 import { bracketLinkMismatch, type LinkRead } from './link-runtime.js';
 import { PassageIndex } from '../workspace/passage-index.js';
-import { DocumentMarkup, type PassageMarkup } from '../markup/passage-markup.js';
-import { documentPassageRefs } from '../markup/passage-refs.js';
+import { DocumentMarkup, PassageMarkup } from '../markup/passage-markup.js';
+import { documentPassageRefs, passageRefs } from '../markup/passage-refs.js';
 
 // ---------------------------------------------------------------------------
 // Passage references (and the checks on them) in a text
@@ -77,10 +77,10 @@ function bracketLinksByTarget(passage: PassageMarkup): ReadonlyMap<number, LinkT
  * link-runtime.ts), in order: a target with a line break, which the macro's
  * quoted target cannot carry.
  */
-export function findLinkRuntimeMismatches(text: string | DocumentMarkup): LinkRuntimeMismatch[] {
-  if (!(typeof text === 'string' ? text : text.text).includes('[[')) return [];
+export function findLinkRuntimeMismatches(text: string | DocumentMarkup | PassageMarkup): LinkRuntimeMismatch[] {
+  if (!(typeof text === 'string' ? text : text instanceof PassageMarkup ? text.content : text.text).includes('[[')) return [];
   const found: LinkRuntimeMismatch[] = [];
-  for (const ref of documentPassageRefs(markupOfText(text))) {
+  for (const ref of refsIn(text)) {
     if (ref.form !== 'bracket') continue;
     const link = bracketLinksByTarget(ref.passage).get(ref.start);
     if (!link) continue;
@@ -110,9 +110,9 @@ export interface LiteralLinkInterpolation {
  * is part of the name a click navigates to. The label of a link is markup and
  * is interpolated.
  */
-export function findLiteralLinkInterpolations(text: string | DocumentMarkup): LiteralLinkInterpolation[] {
+export function findLiteralLinkInterpolations(text: string | DocumentMarkup | PassageMarkup): LiteralLinkInterpolation[] {
   const found: LiteralLinkInterpolation[] = [];
-  for (const ref of documentPassageRefs(markupOfText(text))) {
+  for (const ref of refsIn(text)) {
     if (ref.macro !== 'link' || ref.form === 'text') continue;
     const piece = ref.passage.pieces[ref.piece];
     if (piece.kind !== 'passage') continue;
@@ -135,4 +135,8 @@ export function findLiteralLinkInterpolations(text: string | DocumentMarkup): Li
     }
   }
   return found;
+}
+
+function refsIn(source: string | DocumentMarkup | PassageMarkup) {
+  return source instanceof PassageMarkup ? passageRefs(source) : documentPassageRefs(markupOfText(source));
 }

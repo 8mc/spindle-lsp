@@ -167,12 +167,9 @@ export function computeDiagnostics(uri: string, workspace: WorkspaceModel, optio
     attempt(() => structureDiagnostics(passage, story, workspace, parentReports));
     attempt(() => argumentDiagnostics(passage, workspace, getPassageNames));
     attempt(() => widgetDiagnostics(passage, story, workspace));
+    attempt(() => linkDiagnostics(passage));
   }
   attempt(() => arrayMemberDiagnostics(uri, workspace));
-  attempt(() => linkDiagnostics(doc).filter(diagnostic => {
-    const passage = doc.passageAt(diagnostic.range.start);
-    return passage !== undefined && effective.has(passage.passage);
-  }));
   attempt(() => unusedWidgetDiagnostics(doc, story, workspace));
   if (options?.maxLineLength) {
     const maxLength = options.maxLineLength;
@@ -368,7 +365,8 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     }
     if (!isRuntimePassage(passage.passage)) continue;
     const diagnostics = structureDiagnostics(passage, report, workspace, parentReports)
-      .concat(argumentDiagnostics(passage, workspace, getPassageNames), widgetDiagnostics(passage, report, workspace));
+      .concat(argumentDiagnostics(passage, workspace, getPassageNames), widgetDiagnostics(passage, report, workspace),
+        linkDiagnostics(passage));
     for (const diagnostic of diagnostics) {
       reportImport(html, diagnostic.code, diagnostic.message);
     }
@@ -407,6 +405,7 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
   // Decoding errors survive replacement: the compiler reads each source,
   // then keeps the last declaration's metadata in its original story slot.
   for (const source of workspace.passages.getAllPassages()) {
+    if (source.name === 'StoryData' && !workspace.includesStoryData(source.uri)) continue;
     const passage = sources.get(source);
     if (!passage) continue;
     const input = parsed.get(passage.doc)?.get(source.headerEnd.start.line + 1);
@@ -1247,13 +1246,13 @@ function describeNavigation(passage: string | null): string {
   return `navigates to ${JSON.stringify(passage)}`;
 }
 
-function linkDiagnostics(doc: DocumentMarkup): SpindleDiagnostic[] {
-  const diagnostics: SpindleDiagnostic[] = [];
+function linkDiagnostics(passage: PassageMarkup): CodedDiagnostic[] {
+  const diagnostics: CodedDiagnostic[] = [];
 
   // SP304: the link macro, which renders every bracket link, reads its quoted
   // arguments as JavaScript string literals; a target with a line break is none,
   // and a click on the link fails (see core/parsing/link-runtime.ts).
-  for (const link of findLinkRuntimeMismatches(doc)) {
+  for (const link of findLinkRuntimeMismatches(passage)) {
     diagnostics.push(makeDiag(
       link.range,
       DiagnosticCode.LinkRuntimeMismatch,
@@ -1267,7 +1266,7 @@ function linkDiagnostics(doc: DocumentMarkup): SpindleDiagnostic[] {
   // as written. It interpolates the link's `.class#id` selectors and the markup
   // of its label, but not the passage name: `[[Go->T{$n}]]` goes to a passage
   // named `T{$n}`.
-  for (const found of findLiteralLinkInterpolations(doc)) {
+  for (const found of findLiteralLinkInterpolations(passage)) {
     diagnostics.push(makeDiag(
       found.range,
       DiagnosticCode.LiteralLinkInterpolation,

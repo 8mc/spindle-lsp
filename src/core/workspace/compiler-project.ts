@@ -16,6 +16,7 @@ export type CompilerSources = ReadonlyMap<string, 'story' | 'script'>;
 
 export interface CompilerProject {
   root: string;
+  output?: string;
   sources?: CompilerSources;
   sourcePaths?: ReadonlyMap<string, string>;
   sourceIdentities?: ReadonlyMap<string, string>;
@@ -76,6 +77,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
   const config = loadConfigFile(file);
   const project: CompilerProject = {
     root, inputs: config.sources ?? [], tagAliases: config.tagAliases,
+    output: config.output && config.output !== '-' ? sourceIdentity(config.output) : undefined,
     startPassage: config.startPassage || undefined, twee2Compat: config.twee2Compat, trim: config.trim,
   };
   if (config.sources) {
@@ -85,7 +87,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
       twee2Compat: config.twee2Compat, trim: config.trim, tagAliases: config.tagAliases,
     } as const;
     const result = await compileIncremental(options, cache);
-    const output = config.output && config.output !== '-' ? sourceIdentity(config.output) : undefined;
+    const { output } = project;
     const files = result.stats.files.map(path => ({ path, identity: sourceIdentity(path) }))
       .filter(file => file.identity !== output);
     // Let the compiler reallocate generated names after removing its output.

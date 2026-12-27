@@ -173,10 +173,22 @@ export async function resolveInputTargets(
     return isCompilerHtmlSource(await loadCompiler(root), file);
   };
   const select = tweeOnly ? undefined : includeHtml;
+  const discoveredOutput = async (path: string) => {
+    const file = realpathSync.native(path);
+    const root = findProjectRoot(dirname(file), invokingRoot);
+    for (const candidate of new Set([invokingRoot, root])) {
+      // Project selection reports configuration errors for the retained files.
+      const project = await loadCompiler(candidate).catch(() => undefined);
+      if (project?.output === file) return true;
+    }
+    return false;
+  };
   const selections = await Promise.all(patterns.map(async pattern => {
     const selection = await discoverSelection(pattern, cwd, select !== undefined);
     const files = await filterDiscoveredFiles(selection, tweeOnly, select);
-    return { ...selection, files };
+    if (!selection.directory && !selection.glob) return { ...selection, files };
+    const outputs = await Promise.all(files.map(discoveredOutput));
+    return { ...selection, files: files.filter((_, index) => !outputs[index]) };
   }));
   for (const selection of selections) {
     if (selection.files.length === 0) await verifyEmptySelection(selection, realCwd, invokingRoot, loadCompiler);
@@ -195,8 +207,9 @@ export async function resolveInputTargets(
       throw new Error(`Expected a .tw or .twee file: ${path}`);
     }
     const previous = targets.get(target);
+    const preferLegacy = previous && usesTwee2(path) && !usesTwee2(previous);
     if (kind) {
-      if (!previous) targets.set(target, path);
+      if (!previous || (tweeOnly && preferLegacy)) targets.set(target, path);
       continue;
     }
     const previousType = previous && sourceType(previous);
@@ -209,7 +222,7 @@ export async function resolveInputTargets(
       throw new Error(`Conflicting story and macro source paths for the same file: ${path}, ${conflict}`);
     }
     // A legacy spelling opts the target into Twee 2 when the compiler has no role for it.
-    if (!previous || (!previousType && type) || (usesTwee2(path) && !usesTwee2(previous))) targets.set(target, path);
+    if (!previous || (!previousType && type) || preferLegacy) targets.set(target, path);
   }
   return { selected: targets, project };
 }

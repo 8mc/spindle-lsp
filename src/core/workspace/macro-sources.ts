@@ -15,7 +15,7 @@ export { isTweeFile };
 export const projectGlobOptions = { magicalBraces: true, windowsPathsNoEscape: sep === '\\' };
 
 export function isTweeLanguage(languageId: string | undefined): boolean {
-  return languageId === 'twee' || languageId === 'twee3';
+  return languageId === 'twee' || languageId === 'twee3' || languageId === 'spindle';
 }
 
 /**
