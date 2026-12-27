@@ -31,6 +31,12 @@ export function getDefinition(
   workspace: WorkspaceModel,
   passageTargets: 'authored' | 'runtime' = 'authored',
 ): DefinitionResult | null {
+  return workspace.withNavigationScope(uri, model => definitionAt(uri, position, model, passageTargets));
+}
+
+function definitionAt(
+  uri: string, position: Position, workspace: WorkspaceModel, passageTargets: 'authored' | 'runtime',
+): DefinitionResult | null {
   const text = workspace.documents.getText(uri);
   if (text === undefined || !workspace.hasPassages(uri)) return null;
 
@@ -61,9 +67,7 @@ function getPassageRefDefinition(
   const doc = workspace.markup.get(uri);
   const ref = doc && passageRefAt(doc, position);
   if (!ref) return null;
-  const passage = workspace.isCompilerDraft(uri)
-    ? workspace.passages.getPassages(ref.name).filter(candidate => candidate.uri === uri).at(-1)
-    : workspace.getEffectiveAuthoredPassage(ref.name);
+  const passage = workspace.getEffectiveAuthoredPassage(ref.name);
   if (!passage || (passageTargets === 'runtime' && !isRuntimePassage(passage))) return null;
   return {
     uri: passage.uri,
@@ -81,7 +85,7 @@ function getWidgetDefinition(
   if (!head?.invocation) return null;
   if (workspace.getEffectiveMacro(head.name)) return null;
   const widget = workspace.widgets.getWidget(head.name);
-  return widget?.uri && workspace.sharesStoryScope(uri, widget.uri) ? { uri: widget.uri, range: widget.range } : null;
+  return widget?.uri ? { uri: widget.uri, range: widget.range } : null;
 }
 
 // ---------------------------------------------------------------------------

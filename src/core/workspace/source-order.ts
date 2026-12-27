@@ -1,4 +1,18 @@
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { realpathSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
+
+/** Canonicalize a file path even when only its parent directories exist. */
+export function physicalSourcePath(path: string): string {
+  const absolute = resolve(path);
+  for (let ancestor = absolute; ; ancestor = dirname(ancestor)) {
+    try {
+      return resolve(realpathSync.native(ancestor), relative(ancestor, absolute));
+    } catch {
+      if (dirname(ancestor) === ancestor) return absolute;
+    }
+  }
+}
 
 /** Give equivalent file URIs the same key without changing non-file URIs. */
 export function canonicalSourceUri(uri: string): string {

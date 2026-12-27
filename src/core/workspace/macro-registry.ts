@@ -158,6 +158,10 @@ export class MacroRegistry {
     return errors;
   }
 
+  copyConfigurationTo(registry: MacroRegistry): void {
+    if (this.configEntries.size) registry.loadConfig(Object.fromEntries(this.configEntries));
+  }
+
   /**
    * Replace the set of macros discovered from Story.defineMacro() calls.
    * Previously discovered definitions that are no longer present are dropped,

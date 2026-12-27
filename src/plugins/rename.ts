@@ -48,7 +48,7 @@ export function prepareRename(
   position: Position,
   workspace: WorkspaceModel,
 ): PrepareRenameResult | null {
-  const symbol = resolveSymbolAtCursor(uri, position, workspace);
+  const symbol = workspace.withNavigationScope(uri, model => resolveSymbolAtCursor(uri, position, model));
   if (!symbol) return null;
   return { range: symbol.range, placeholder: symbol.name };
 }
@@ -63,14 +63,20 @@ export function computeRename(
   newName: string,
   workspace: WorkspaceModel,
 ): Map<string, RenameEdit[]> {
-  const symbol = resolveSymbolAtCursor(uri, position, workspace);
-  return symbol ? renameSymbol(uri, symbol, newName, workspace) : new Map();
+  return planRename(uri, position, newName, workspace).edits;
+}
+
+function planRename(uri: string, position: Position, newName: string, workspace: WorkspaceModel) {
+  return workspace.withNavigationScope(uri, model => {
+    const symbol = resolveSymbolAtCursor(uri, position, model);
+    const edits = symbol ? renameSymbol(uri, symbol, newName, model) : new Map<string, RenameEdit[]>();
+    return { symbol, edits, checkMedia: model === workspace };
+  });
 }
 
 function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspace: WorkspaceModel): Map<string, RenameEdit[]> {
   const edits = new Map<string, RenameEdit[]>();
   const inScope = (target: string) => workspace.sharesStoryScope(uri, target);
-  const compilerContext = !workspace.isCompilerDraft(uri);
 
   function addEdit(editUri: string, range: Range, text: string) {
     const existing = edits.get(editUri) ?? [];
@@ -90,10 +96,10 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
       // A name another passage already holds would merge the two passages
       // (duplicate headers, every link ambiguous): reject before any edit.
       if (workspace.passages.getPassages(newName).some(passage => inScope(passage.uri))
-        || (compilerContext && workspace.hasCompilerPassageName(newName))) {
+        || workspace.hasCompilerPassageName(newName)) {
         throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: a passage with that name already exists.`).at(uri, symbol.range);
       }
-      if (compilerContext && workspace.getEffectiveImportedPassage(symbol.name)) {
+      if (workspace.getEffectiveImportedPassage(symbol.name)) {
         throw new RenameError('The effective passage is in a compiler-selected HTML source. Update its name in the source project.').at(uri, symbol.range);
       }
       for (const { uri: documentUri, head } of workspaceMacroHeads(workspace)) {
@@ -103,7 +109,7 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
         }
       }
       for (const ref of importedPassageRefs(workspace)) {
-        if (compilerContext && ref.name === symbol.name) throw importedReferenceError(ref.sourceUri).at(uri, symbol.range);
+        if (ref.name === symbol.name) throw importedReferenceError(ref.sourceUri).at(uri, symbol.range);
       }
       const refEdits: Array<{ uri: string; ref: PassageRef; text: string }> = [];
       for (const { uri: refUri, ref } of findPassageRefs(symbol.name, workspace)) {
@@ -140,7 +146,7 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
         addEdit(declaration.uri, declaration.nameRange, encoded);
       }
       for (const { uri: refUri, ref, text } of refEdits) addEdit(refUri, ref.range, text);
-      if (compilerContext) preserveEntryPassage(symbol.name, newName, workspace, addEdit, inScope);
+      preserveEntryPassage(symbol.name, newName, workspace, addEdit, inScope);
       break;
     }
 
@@ -171,7 +177,7 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
         throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: a variable with that name already exists.`).at(uri, symbol.range);
       }
       for (const { passage, markup } of workspace.effectiveImportedMarkup()) {
-        if (compilerContext && collectVariableReferences(markup).some(ref => ref.sigil === symbol.sigil && ref.name === symbol.name)) {
+        if (collectVariableReferences(markup).some(ref => ref.sigil === symbol.sigil && ref.name === symbol.name)) {
           throw importedReferenceError(passage.sourceUri).at(uri, symbol.range);
         }
       }
@@ -247,7 +253,7 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
         throw new RenameError(`Cannot rename to ${JSON.stringify(newName)}: a widget with that name already exists.`).at(uri, symbol.range);
       }
       const lowerName = symbol.name.toLowerCase();
-      if (compilerContext && newName.toLowerCase() !== lowerName) {
+      if (newName.toLowerCase() !== lowerName) {
         for (const { passage, markup } of workspace.effectiveImportedMarkup()) {
           if ((lowerName === 'link' && markup.bracketLinks.length > 0) ||
             markup.invocations.some(call => call.name.toLowerCase() === lowerName)) {
@@ -647,13 +653,11 @@ export const renamePlugin: SpindlePlugin = {
 
     ctx.connection.onRenameRequest(({ textDocument: { uri }, position, newName }) => {
       const workspace = ctx.workspace;
-      const symbol = resolveSymbolAtCursor(uri, position, workspace);
-      if (!symbol) return workspaceEdit(new Map(), ctx.documentVersion);
       try {
-        const edits = renameSymbol(uri, symbol, newName, workspace);
+        const { symbol, edits, checkMedia } = planRename(uri, position, newName, workspace);
         const edit = workspaceEdit(edits, ctx.documentVersion);
         const finish = () => conflictingRenameTargets(edits, ctx.isCurrentEditTarget) ?? edit;
-        if (symbol.kind === 'passage' && edits.size && workspace.compilerMedia.length) {
+        if (symbol?.kind === 'passage' && edits.size && checkMedia && workspace.compilerMedia.length) {
           const generation = workspace.markup.generation;
           const updated = new Map([...edits].map(([uri, changes]) => {
             const doc = TextDocument.create(uri, 'twee', 0, workspace.documents.getText(uri)!);

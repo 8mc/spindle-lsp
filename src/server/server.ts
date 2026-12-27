@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { escape } from 'glob';
 import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
 import { readFormatContextSource } from '../core/workspace/format-context-source.js';
-import { canonicalSourceUri } from '../core/workspace/source-order.js';
+import { canonicalSourceUri, physicalSourcePath } from '../core/workspace/source-order.js';
 
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { loadPlugins } from '../core/plugin/plugin-loader.js';
@@ -83,15 +83,7 @@ function realPath(path: string): string | undefined {
 
 function sourceIdentity(uri: string): string {
   const path = uriToFsPath(uri);
-  if (isAbsolute(path)) {
-    // A buffer can claim its file before the first save creates it.
-    for (let ancestor = path; ; ancestor = dirname(ancestor)) {
-      const target = realPath(ancestor);
-      if (target) return fsPathToUri(resolve(target, relative(ancestor, path)));
-      if (dirname(ancestor) === ancestor) break;
-    }
-  }
-  return canonicalSourceUri(uri);
+  return isAbsolute(path) ? fsPathToUri(physicalSourcePath(path)) : canonicalSourceUri(uri);
 }
 
 /**
@@ -129,9 +121,9 @@ export function startServer(args: string[]): void {
     return { capabilities: session.capabilities };
   });
   connection.onInitialized(() => session.initialized());
-  connection.onDidOpenTextDocument(params => (rootless?.open(params.textDocument.uri) ?? session).open(params));
-  connection.onDidChangeTextDocument(params => (rootless?.owner(params.textDocument.uri) ?? session).change(params));
-  connection.onDidCloseTextDocument(params => (rootless?.close(params.textDocument.uri) ?? session).close(params));
+  connection.onDidOpenTextDocument(params => (rootless ?? session).open(params));
+  connection.onDidChangeTextDocument(params => (rootless ?? session).change(params));
+  connection.onDidCloseTextDocument(params => (rootless ?? session).close(params));
   connection.onDidChangeWatchedFiles(params => {
     for (const project of rootless?.projects() ?? [session]) project.watched(params);
   });
@@ -148,6 +140,12 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
   const openProjects = new Map<string, ProjectHandlers>();
   const projectsByRoot = new Map<string | undefined, ProjectHandlers>();
   const registeredMethods = new Set<string>();
+  const openScriptText = (uri: string) => {
+    for (const { project } of projectsByRoot.values()) {
+      const document = project.openDocument(uri);
+      if (document) return document.getText();
+    }
+  };
   const forUri = (uri: string) => {
     const path = uriToFsPath(sourceIdentity(uri));
     if (!isAbsolute(path)) return getProject(undefined);
@@ -176,32 +174,48 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
         const selected = openProjects.get(uri) ?? forUri(uri);
         return selected.handlers.get(method)?.(...args) ?? null;
       });
-    });
+    }, openScriptText);
     const entry = { project, handlers };
     projectsByRoot.set(root, entry);
     if (root !== undefined) project.initialized();
     return entry;
   }
 
+  function refreshScript(uri: string) {
+    const identity = sourceIdentity(uri);
+    const path = uriToFsPath(identity);
+    if (!isAbsolute(path)) return;
+    for (const { project } of projectsByRoot.values()) project.refreshOpenScript(identity, path);
+  }
+
   return {
     drafts: getProject(undefined).project,
     projects: () => [...projectsByRoot.values()].map(entry => entry.project),
-    open(uri: string) {
+    open(params: DidOpenTextDocumentParams) {
+      const { uri } = params.textDocument;
       const entry = forUri(uri);
       openProjects.set(uri, entry);
-      return entry.project;
+      entry.project.open(params);
+      refreshScript(uri);
     },
-    owner: (uri: string) => openProjects.get(uri)?.project,
-    close(uri: string) {
+    change(params: DidChangeTextDocumentParams) {
+      const { uri } = params.textDocument;
+      openProjects.get(uri)?.project.change(params);
+      refreshScript(uri);
+    },
+    close(params: DidCloseTextDocumentParams) {
+      const { uri } = params.textDocument;
       const project = openProjects.get(uri);
       openProjects.delete(uri);
-      return project?.project;
+      project?.project.close(params);
+      refreshScript(uri);
     },
   };
 }
 
 function createProjectSession(connection: Connection, params: InitializeParams, workspaceRoot: string | undefined,
   registerRequest?: RegisterRequest,
+  openScriptText?: (uri: string) => string | undefined,
 ) {
   const documents = new Map<string, TextDocument>();
   const documentIdentities = new Map<string, string>();
@@ -670,7 +684,10 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     unreadableStories.delete(uri);
     const story = isStorySource(fsPath);
     try {
-      if (!story) return readRegularFile(fsPath, undefined, compilerPaths?.get(fsPath) === 'script');
+      if (!story) {
+        const compilerScript = compilerPaths?.get(fsPath) === 'script';
+        return (compilerScript ? openScriptText?.(uri) : undefined) ?? readRegularFile(fsPath, undefined, compilerScript);
+      }
       const text = readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject));
       // A skipped source can still contain references the compiler will load.
       if (text === undefined) unreadableStories.set(uri, 'references');
@@ -700,6 +717,10 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       workspace.documents.close(uri);
     }
     updateFormatContext();
+  }
+
+  function refreshOpenScript(uri: string, path: string): void {
+    if (compilerPaths?.get(path) === 'script' && !editorUris.has(uri)) refreshDiskDocument(uri, path);
   }
 
   /** Re-read the project config and replace the user macro overrides. */
@@ -881,7 +902,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     workspace.dispose();
   }
 
-  return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, watched, shutdown,
+  return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, openDocument, refreshOpenScript,
+    watched, shutdown,
     isCompilerMember: (path: string) => compilerPaths?.has(path),
   };
 }

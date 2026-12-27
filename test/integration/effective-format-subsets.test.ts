@@ -142,6 +142,22 @@ it('uses compiler excludes with a default source directory (#609)', async () => 
   }
 });
 
+it.each(['nested', 'dist'])('keeps %s out of implicit compiler context (#609)', folder => {
+  const nested = join(directory, folder);
+  mkdirSync(nested);
+  if (folder === 'nested') writeFileSync(join(nested, 'package.json'), '{}');
+  writeFileSync(join(nested, 'z-foreign.tw'), metadata('SugarCube') + '::  Start\n');
+  writeFileSync(join(directory, 'story.tw'), metadata('Spindle') + '::  Start\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"exclude":["draft.tw"]}');
+  for (const selection of [[], ['story.tw']]) {
+    const result = cli('format', '--check', ...selection);
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toContain('story.tw');
+    expect(result.stderr).not.toContain(skipped);
+  }
+  expect(cli('format', '--check', `${folder}/z-foreign.tw`).stderr).toContain(skipped);
+});
+
 it.each(['utf16le', 'utf16be'])('discovers compiler-selected macros in %s JavaScript (#610)', async encoding => {
   writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Start\n{hello}\n');
   const bytes = Buffer.from('\uFEFFStory.defineMacro({name:"hello",render(){return "Hello";}});', 'utf16le');

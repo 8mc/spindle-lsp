@@ -5,10 +5,12 @@ import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { CompileOptions, FileCacheEntry, Passage, ReadonlyPassage, TweeTsConfig } from '@rohal12/twee-ts';
 import { isRegularFile } from './regular-files.js';
+import { COMPILER_CONFIG_FILENAME, canDiscoverProjectPath, findProjectRoot, isExcludedProjectFile, isWithin } from './project-root.js';
+import { physicalSourcePath } from './source-order.js';
 
 const requireCompiler = createCompilerRequire(import.meta.url);
 
-export const COMPILER_CONFIG_FILENAME = 'twee-ts.config.json';
+export { COMPILER_CONFIG_FILENAME };
 export const TWEE_SOURCE_GLOB = '**/*.{[tT][wW],[tT][wW][eE][eE],[tT][wW]2,[tT][wW][eE][eE]2}';
 export const COMPILER_SCRIPT_GLOB = '**/*.[jJ][sS]';
 export type TagAliases = NonNullable<TweeTsConfig['tagAliases']>;
@@ -81,7 +83,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
   const sourcesToLoad = config.sources ?? (config.exclude?.length ? [root] : undefined);
   const project: CompilerProject = {
     root, inputs: sourcesToLoad ?? [], implicitSources: !config.sources && !!sourcesToLoad, tagAliases: config.tagAliases,
-    output: config.output && config.output !== '-' ? sourceIdentity(config.output) : undefined,
+    output: config.output && config.output !== '-' ? physicalSourcePath(config.output) : undefined,
     startPassage: config.startPassage || undefined, twee2Compat: config.twee2Compat, trim: config.trim,
   };
   if (sourcesToLoad) {
@@ -92,9 +94,15 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     } as const;
     const result = await compileIncremental(options, cache);
     const { output } = project;
+    const inProject = (path: string) => {
+      if (!project.implicitSources) return true;
+      const absolute = resolve(path);
+      return isWithin(absolute, root) && !isExcludedProjectFile(absolute, root)
+        && canDiscoverProjectPath(absolute, root, true) && findProjectRoot(dirname(absolute), root) === root;
+    };
     const files = result.stats.files.map(path => ({ path, identity: sourceIdentity(path) }))
-      .filter(file => file.identity !== output);
-    // Let the compiler reallocate generated names after removing its output.
+      .filter(file => file.identity !== output && inProject(file.path));
+    // Let the compiler reallocate generated names for the retained sources.
     // Reuse parsed inputs so no source or media payload has to be read again.
     const story = files.length === result.stats.files.length ? result.story
       : (await compileIncremental({ ...options, sources: files.map(file => file.path) }, cache)).story;
@@ -146,7 +154,7 @@ export async function readCompilerProject(root: string): Promise<CompilerProject
     for (const { level, file, line, message } of [...result.diagnostics, ...(recovery?.diagnostics ?? [])]) {
       if (!file || line !== undefined) continue;
       const identity = sourceIdentity(file);
-      if (identity === output) continue;
+      if (identity === output || !inProject(file)) continue;
       // An unavailable named input may be a directory containing StoryData.
       const html = isCompilerHtml(file);
       const twee = isTweeFile(file);

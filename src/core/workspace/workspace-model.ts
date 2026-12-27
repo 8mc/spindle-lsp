@@ -293,13 +293,27 @@ export class WorkspaceModel extends EventEmitter {
     return !this.compilerSources || this.isCompilerStorySource(uri);
   }
 
-  isCompilerDraft(uri: string): boolean {
-    return this.compilerSources !== undefined && !uri.startsWith('file:');
+  private isCompilerDraft(uri: string): boolean {
+    return this.compilerSources !== undefined && !/^file:/i.test(uri);
   }
 
   /** File-backed compiler context and individual untitled buffers have separate edit scopes. */
   sharesStoryScope(uri: string, other: string): boolean {
     return uri === other || (!this.isCompilerDraft(uri) && !this.isCompilerDraft(other));
+  }
+
+  /** Use the draft's own effective passages, widgets and variables for navigation. */
+  withNavigationScope<T>(uri: string, read: (workspace: WorkspaceModel) => T): T {
+    const text = this.documents.getText(uri);
+    if (text === undefined || !this.isCompilerDraft(uri)) return read(this);
+    const draft = new WorkspaceModel({ tagAliases: this.tagAliases });
+    try {
+      this._macros.copyConfigurationTo(draft._macros);
+      draft.initialize(new Map([[uri, text]]));
+      return read(draft);
+    } finally {
+      draft.dispose();
+    }
   }
 
   isCompilerHtmlSource(uri: string): boolean {
