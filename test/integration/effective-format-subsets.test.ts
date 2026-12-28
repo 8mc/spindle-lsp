@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { closeSync, constants, fchmodSync, fchownSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fchownSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -201,6 +201,29 @@ it.each(['utf16le', 'utf16be'])('checks compiler-selected %s stories and include
     const sibling = await check('story.tw');
     expect(sibling.isError).toBeFalsy();
     expect(JSON.stringify(sibling.content)).not.toContain('SP300');
+  });
+});
+
+it('identifies malformed compiler-selected UTF-16 stories in check errors', async () => {
+  const broken = join(directory, 'broken.tw');
+  writeFileSync(broken, Buffer.from([0xff, 0xfe, 0x3a]));
+  const message = `Invalid UTF-16LE in ${realpathSync.native(broken)}`;
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","broken.tw"]}');
+  const selected = cli('check', 'broken.tw');
+  expect(selected.status).toBe(2);
+  expect(selected.stderr).toContain(message);
+  const subset = cli('check', 'story.tw');
+  expect(subset.status).toBe(1);
+  expect(subset.stderr).toContain(message);
+  await withMcp(async client => {
+    for (const path of ['broken.tw', 'story.tw']) {
+      const result = await client.callTool({ name: 'spindle_check', arguments: { path } });
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual(expect.arrayContaining([
+        expect.objectContaining({ text: expect.stringContaining(message) }),
+      ]));
+    }
   });
 });
 

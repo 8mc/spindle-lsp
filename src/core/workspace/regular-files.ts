@@ -33,19 +33,20 @@ export function readRegularFile(path: string, inspectInvalidUtf8?: (bytes: Buffe
 function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (bytes: Buffer) => void, allowUtf16 = false): string {
   if (!fstatSync(fd).isFile()) throw new Error(`Expected a regular file: ${path}`);
   const bytes = readFileSync(fd);
+  let decoder = utf8;
   // Compiler-selected text sources can start with a UTF-16 BOM. Preserve the
   // decoded line endings for source positions and reject the UTF-32LE BOM.
   if (allowUtf16 && bytes.length >= 2) {
     const bom = bytes.readUInt16BE(0);
     if (bom === 0xfeff || (bom === 0xfffe && (bytes.length < 4 || bytes.readUInt16BE(2) !== 0))) {
-      return new TextDecoder(bom === 0xfeff ? 'utf-16be' : 'utf-16le', { fatal: true }).decode(bytes);
+      decoder = new TextDecoder(bom === 0xfeff ? 'utf-16be' : 'utf-16le', { fatal: true });
     }
   }
   try {
-    return utf8.decode(bytes);
+    return decoder.decode(bytes);
   } catch (error) {
-    inspectInvalidUtf8?.(bytes);
-    throw new Error(`Invalid UTF-8 in ${path}`, { cause: error });
+    if (decoder === utf8) inspectInvalidUtf8?.(bytes);
+    throw new Error(`Invalid ${decoder.encoding.toUpperCase()} in ${path}`, { cause: error });
   }
 }
 
