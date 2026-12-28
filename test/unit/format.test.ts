@@ -54,6 +54,14 @@ it('formats either end of a line independently within the selection (#443)', asy
   })).toBe(original.replace('Line ', '  Line '));
 });
 
+it.each(['\n', '\r\n', '\r'])('indents selected lines before an unterminated last line (#665)', async eol => {
+  const lines = [':: Start', '{if true}', 'word', '{/if}'];
+  const result = await formatRange(lines.join(eol), {
+    start: { line: 2, character: 0 }, end: { line: 2, character: 4 },
+  });
+  expect(result).toBe([':: Start', '{if true}', '  word', '{/if}'].join(eol));
+});
+
 describe('formatDocument', () => {
   // -- Existing behavior -------------------------------------------------
 

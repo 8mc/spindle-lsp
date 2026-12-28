@@ -74,7 +74,9 @@ export async function checkProject(
   if (files.length === 0) return { results: [] };
 
   const fileContents = readFiles(files, project.compilerProject);
-  const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd, { selectedPaths: selected, project });
+  const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd, {
+    selectedPaths: selected, project, allowUtf16StorySources: true,
+  });
 
   try {
     if (!workspace.isSpindleProject()) {

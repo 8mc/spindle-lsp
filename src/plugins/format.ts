@@ -231,6 +231,8 @@ async function rangeEdits(doc: TextDocument, range: Range, options?: FormatOptio
   function addBodyEdits(line: number, from: number, original: string, result: string): void {
     const before = splitLines(original);
     const after = splitLines(result);
+    // The document formatter adds a terminator even when the last line had none.
+    if (before.at(-1) !== '' && after.at(-1) === '') after.pop();
     if (before.length !== after.length || before.some((text, i) => text.trim() !== after[i].trim())) {
       // Reflow and code changes can span lines and must stay together.
       addEdit(from, original, result);

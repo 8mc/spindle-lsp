@@ -71,7 +71,7 @@ export function readFileContents(files: readonly string[], compilerProject?: Com
   // HTML reports use an anchor. The compiler has already decoded the import.
   return new Map([...files].sort(compareSourcePaths).map(file => [
     file, isCompilerHtmlSource(compilerProject, file) ? '' : readRegularFile(file, undefined,
-      compilerProject?.sources?.get(file) === 'script'),
+      compilerProject?.sources?.has(file)),
   ]));
 }
 
@@ -189,7 +189,8 @@ export async function resolveInputTargets(
     if (project?.output === file) return true;
     // A different project may explicitly use a generated file as a source.
     if (compilerIncludes(project, file)) return false;
-    return project?.implicitSources === true || invokingProject?.output === file;
+    return project?.implicitSources === true || (project?.sources !== undefined && isTweeFile(path))
+      || invokingProject?.output === file;
   };
   const selections = await Promise.all(patterns.map(async pattern => {
     const selection = await discoverSelection(pattern, cwd, select !== undefined);

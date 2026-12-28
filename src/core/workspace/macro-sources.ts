@@ -103,6 +103,7 @@ export async function addProjectSources(
   contents: Map<string, string>,
   root: string,
   compilerProject?: CompilerProject,
+  allowUtf16StorySources = false,
 ): Promise<void> {
   const compilerPaths = compilerProject?.sources;
   for (const filePath of await findProjectSources(root, compilerPaths)) {
@@ -111,7 +112,8 @@ export async function addProjectSources(
     const uri = pathToFileURL(filePath).toString();
     if (contents.has(uri)) continue;
     if ((compilerPaths?.get(filePath) ?? (isTweeFile(filePath) ? 'story' : 'script')) === 'story') {
-      const text = readFormatContextSource(filePath, usesTwee2(compilerProject?.sourcePaths?.get(filePath) ?? filePath, compilerProject));
+      const twee2 = usesTwee2(compilerProject?.sourcePaths?.get(filePath) ?? filePath, compilerProject);
+      const text = readFormatContextSource(filePath, twee2, allowUtf16StorySources && compilerPaths?.has(filePath));
       if (text !== undefined) contents.set(uri, text);
       continue;
     }

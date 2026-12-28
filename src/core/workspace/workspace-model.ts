@@ -328,7 +328,7 @@ export class WorkspaceModel extends EventEmitter {
     if (!this.isDraft(uri)) return read(this);
     const text = this.documents.getText(uri);
     if (text === undefined) return read(this);
-    const draft = new WorkspaceModel({ tagAliases: this.tagAliases });
+    const draft = new WorkspaceModel({ tagAliases: this.tagAliases, diskUri: this.diskUri });
     try {
       this._macros.copyConfigurationTo(draft._macros);
       draft.initialize(new Map([[uri, text]]));

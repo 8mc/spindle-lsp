@@ -33,7 +33,7 @@ export function readRegularFile(path: string, inspectInvalidUtf8?: (bytes: Buffe
 function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (bytes: Buffer) => void, allowUtf16 = false): string {
   if (!fstatSync(fd).isFile()) throw new Error(`Expected a regular file: ${path}`);
   const bytes = readFileSync(fd);
-  // Compiler-selected scripts can start with a UTF-16 BOM. Preserve the
+  // Compiler-selected text sources can start with a UTF-16 BOM. Preserve the
   // decoded line endings for source positions and reject the UTF-32LE BOM.
   if (allowUtf16 && bytes.length >= 2) {
     const bom = bytes.readUInt16BE(0);

@@ -2632,6 +2632,25 @@ describe('Integration: LSP server over stdio', () => {
     await verifyFormatting();
   });
 
+  it('protects a compiler-excluded Twee 2 draft opened through a modern alias (#663)', async () => {
+    const draft = '::  Draft [script]\nconst x={a:1}\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw"]}',
+      'story.tw': ':: Start\n',
+      'draft.tw2': draft,
+    });
+    symlinkSync('draft.tw2', join(dir, 'draft.twee'));
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'draft.twee');
+    await didOpen(session, uri, draft);
+    expect(await documentSymbolNames(session, uri)).toEqual(['Draft']);
+    const request = { textDocument: { uri }, options: { tabSize: 2, insertSpaces: true } };
+    expect(await session.conn.sendRequest('textDocument/formatting', request)).toEqual([]);
+    expect(await session.conn.sendRequest('textDocument/rangeFormatting', {
+      ...request, range: { start: { line: 0, character: 0 }, end: { line: 1, character: 0 } },
+    })).toEqual([]);
+  });
+
   it('uses the Twee alias for Prettier overrides in the editor (#533)', async () => {
     const story = ':: JS [script]\nconst x="hello";\n:: Start\n';
     const dir = makeTempWorkspace({
