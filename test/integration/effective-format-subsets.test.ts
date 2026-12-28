@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
-import { closeSync, constants, fchmodSync, fchownSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fchownSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -177,6 +177,54 @@ it.each(['utf16le', 'utf16be'])('discovers compiler-selected macros in %s JavaSc
   const result = cli('check', '--format=json', 'story.tw');
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).not.toContain('Unknown macro {hello}');
+});
+
+it.each(['utf16le', 'utf16be'])('checks compiler-selected %s stories and includes them in subset context (#666)', async encoding => {
+  const bytes = Buffer.from('\uFEFF:: StoryVariables\r\n:: Hall\r\n{unknownMacro}\r\n', 'utf16le');
+  writeFileSync(join(directory, 'hall.tw'), encoding === 'utf16be' ? bytes.swap16() : bytes);
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n[[Hall]]\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","hall.tw"]}');
+  for (const files of [[], ['hall.tw']]) {
+    const result = cli('check', '--format=json', ...files);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Unknown macro {unknownMacro}.');
+    expect(result.stdout).not.toContain('SP300');
+  }
+  const subset = cli('check', '--format=json', 'story.tw');
+  expect(subset.status, subset.stderr).toBe(0);
+  expect(cli('format', '--check', 'hall.tw').stderr).toContain('Invalid UTF-8');
+  await withMcp(async client => {
+    const check = (path: string) => client.callTool({ name: 'spindle_check', arguments: { path } });
+    const selected = await check('hall.tw');
+    expect(selected.isError).toBeFalsy();
+    expect(JSON.stringify(selected.content)).toContain('SP100');
+    const sibling = await check('story.tw');
+    expect(sibling.isError).toBeFalsy();
+    expect(JSON.stringify(sibling.content)).not.toContain('SP300');
+  });
+});
+
+it('identifies malformed compiler-selected UTF-16 stories in check errors', async () => {
+  const broken = join(directory, 'broken.tw');
+  writeFileSync(broken, Buffer.from([0xff, 0xfe, 0x3a]));
+  const message = `Invalid UTF-16LE in ${realpathSync.native(broken)}`;
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","broken.tw"]}');
+  const selected = cli('check', 'broken.tw');
+  expect(selected.status).toBe(2);
+  expect(selected.stderr).toContain(message);
+  const subset = cli('check', 'story.tw');
+  expect(subset.status).toBe(1);
+  expect(subset.stderr).toContain(message);
+  await withMcp(async client => {
+    for (const path of ['broken.tw', 'story.tw']) {
+      const result = await client.callTool({ name: 'spindle_check', arguments: { path } });
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual(expect.arrayContaining([
+        expect.objectContaining({ text: expect.stringContaining(message) }),
+      ]));
+    }
+  });
 });
 
 it.each(['utf16le', 'utf16be'])('blocks writes when compiler StoryData is %s (#601)', async encoding => {
@@ -647,6 +695,27 @@ it('uses compiler sources for implicit CLI and MCP selections, including case-va
     }
   });
   expect(readFileSync(join(directory, 'z-draft.tw'), 'utf8')).toBe(metadata('SugarCube'));
+});
+
+it('omits compiler-excluded drafts from directory and glob batches (#664)', async () => {
+  mkdirSync(join(directory, 'src'));
+  const story = join('src', 'story.tw');
+  const draft = '::  Draft\n{draftMacro}\n';
+  writeFileSync(join(directory, story), '::  Start\n{unknownMacro}\n');
+  writeFileSync(join(directory, 'scratch.tw'), draft);
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["src"]}');
+  for (const selector of ['.', '**/*.tw']) {
+    const result = cli('check', '--format=json', selector);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Unknown macro {unknownMacro}.');
+    expect(result.stdout).not.toContain('scratch.tw');
+    expect(await checkFormatting(selector, directory)).toEqual({ needsFormatting: [story], alreadyFormatted: [] });
+  }
+  expect(cli('check', '.', 'scratch.tw').stderr).toContain('compiler-selected story sources with drafts');
+  expect(cli('check', '--format=json', 'scratch.tw').stdout).toContain('Unknown macro {draftMacro}.');
+  expect(cli('format', '.').status).toBe(0);
+  expect(readFileSync(join(directory, story), 'utf8')).toBe(':: Start\n{unknownMacro}\n');
+  expect(readFileSync(join(directory, 'scratch.tw'), 'utf8')).toBe(draft);
 });
 
 it('rejects a mixed compiled and draft story while allowing explicit drafts (#487)', async () => {
