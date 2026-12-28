@@ -658,7 +658,7 @@ export const renamePlugin: SpindlePlugin = {
         const edit = workspaceEdit(edits, ctx.documentVersion);
         const finish = () => {
           if ([...edits.keys()].some(uri => ctx.isSharedPassageSource?.(uri))) {
-            return new ResponseError(ErrorCodes.InvalidParams, 'Cannot rename: an edited source also belongs to another active compiler project.');
+            return new ResponseError(ErrorCodes.InvalidParams, 'Cannot rename: an edited source also belongs to another active story project.');
           }
           return conflictingRenameTargets(edits, ctx.isCurrentEditTarget) ?? edit;
         };

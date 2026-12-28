@@ -222,7 +222,7 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
       },
       isSharedPassageSource: uri => {
         const identity = sourceIdentity(uri);
-        return [...projects.values()].some(entry => entry.project !== project && entry.project.isCompilerStorySource(identity));
+        return [...projects.values()].some(entry => entry.project !== project && entry.project.hasSharedStorySource(identity));
       },
     });
     const entry = { root, project, handlers };
@@ -433,12 +433,13 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   // (diagnostics are emptied in computeDiagnostics).
   const model = workspace;
   const canRunRequest = (method: string, uri?: string) => {
+    if (uri !== undefined && model.isDraft(uri)) return model.isSpindleDocument(uri);
+    if (method === 'onWorkspaceSymbol') return model.initialized; // Search checks each story's format.
     if (scanError || !model.initialized) return false;
     if (EDIT_REQUESTS.has(method)) {
       if (rescanPending) return false;
-      if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method) && (uri === undefined || !model.isDraft(uri))) return false;
+      if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method)) return false;
     }
-    if (method === 'onWorkspaceSymbol') return true; // Search checks each story's format.
     return uri === undefined ? model.isSpindleProject() : model.isSpindleDocument(uri);
   };
   const captureEditor = (uri: string) => {
@@ -499,7 +500,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   if (refreshMarkup.length || refreshLenses) {
     let previouslyEnabled: boolean | undefined;
     workspace.on('modelReady', () => {
-      const enabled = !scanError && (workspace.isSpindleProject() || workspace.documents.getUris().some(uri => workspace.isDraft(uri)));
+      const enabled = workspace.isSpindleProject() || workspace.documents.getUris().some(uri => workspace.isDraft(uri));
       // Cached results can change after edits anywhere in the model. On the
       // initial scan, clear markup if the default Spindle features switched off.
       const requests = (previouslyEnabled === undefined ? !enabled : enabled || previouslyEnabled)
@@ -743,8 +744,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       && findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
   }
 
-  /** Match automatic discovery when an editor buffer no longer owns a source. */
-  function canDiscoverWorkspaceFile(fsPath: string): boolean {
+  /** Apply the receiving project's source discovery rules. */
+  function canDiscoverWorkspaceFile(fsPath: string, keepOpen = false): boolean {
     if (registerRequest && !workspaceRoot) return false;
     if (compilerPaths) {
       return compilerPaths.has(fsPath) && belongsToModel(fsPath);
@@ -752,8 +753,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return (isTweeFile(fsPath) || isMacroSource(fsPath))
       && (!realProjectRoot || isWithin(fsPath, realProjectRoot))
       && !isExcludedProjectFile(fsPath, realProjectRoot)
-      && canDiscoverProjectPath(fsPath, realProjectRoot ?? dirname(fsPath))
-      && isRegularFile(fsPath)
+      && canDiscoverProjectPath(fsPath, realProjectRoot ?? dirname(fsPath), keepOpen)
+      && (keepOpen || isRegularFile(fsPath))
       && belongsToModel(fsPath);
   }
 
@@ -767,7 +768,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   }
 
   function syncEditorDocument(doc: TextDocument, identity: string): void {
-    if (scanError || !isModelDocument(doc, identity)) return;
+    if ((scanError && !workspace.isDraft(doc.uri)) || !isModelDocument(doc, identity)) return;
     const previous = editorUris.get(identity) ?? identity;
     if (previous !== doc.uri && workspace.documents.has(previous)) {
       workspace.documents.close(previous);
@@ -825,8 +826,9 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       return;
     }
     editorUris.delete(identity);
-    if (identity !== textDocument.uri) workspace.documents.close(textDocument.uri);
-    refreshDiskDocument(identity, uriToFsPath(identity));
+    const draft = workspace.isDraft(textDocument.uri);
+    if (draft || identity !== textDocument.uri) workspace.documents.close(textDocument.uri);
+    if (!draft) refreshDiskDocument(identity, uriToFsPath(identity));
   }
 
   // --- File watcher events ---
@@ -859,7 +861,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   }
 
   function updateFormatContext(): void {
-    workspace.setFormatContextAvailable(![...unreadableStories.values()].includes('format'));
+    workspace.setFormatContextAvailable(!scanError && ![...unreadableStories.values()].includes('format'));
   }
 
   /** Refresh discoverable disk sources and drop deleted, excluded or unreadable files. */
@@ -876,11 +878,26 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     updateFormatContext();
   }
 
+  function canShareStory(path: string, keepOpen = false): boolean {
+    return isAbsolute(path) && isStorySource(path) && canDiscoverWorkspaceFile(path, keepOpen);
+  }
+
+  function hasSharedStorySource(identity: string): boolean {
+    if (scanError) return false;
+    if (workspace.isCompilerStorySource(identity)) return true;
+    const uri = editorUris.get(identity) ?? identity;
+    if (!workspace.documents.has(uri) || workspace.isDraft(uri) || workspace.isMacroSource(uri)) return false;
+    // A standalone view of the edited file has no separate story sources to update.
+    return [...unreadableStories.keys(), ...workspace.passages.getDocumentUris()]
+      .some(other => other !== identity && other !== uri && !workspace.isDraft(other));
+  }
+
   function syncSharedStory(identity: string, path: string): boolean {
     const editor = editorUris.get(identity);
     const shared = editor === undefined ? undefined : sharedStories.get(editor);
-    const live = compilerPaths?.get(path) === 'story' ? routing?.liveDocument(identity) : undefined;
-    if (live && isModelDocument(live, identity)) {
+    const live = isStorySource(path) ? routing?.liveDocument(identity) : undefined;
+    // As with a locally opened source, an existing overlay survives disk deletion.
+    if (live && canShareStory(path, shared !== undefined) && isModelDocument(live, identity)) {
       // Index the actual editor URI and version so cross-project edits use its coordinates.
       if (shared?.document !== live || workspace.documents.getVersion(live.uri) !== live.version) {
         sharedStories.set(live.uri, { identity, document: live });
@@ -898,7 +915,9 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
 
   function refreshOpenSource(uri: string, path: string): void {
     const editor = editorUris.get(uri);
-    if (compilerPaths?.has(path) && (editor === undefined || sharedStories.has(editor))) refreshDiskDocument(uri, path);
+    if (editor === undefined ? compilerPaths?.has(path) || canShareStory(path) : sharedStories.has(editor)) {
+      refreshDiskDocument(uri, path);
+    }
   }
 
   /** Re-read the project config and replace the user macro overrides. */
@@ -950,7 +969,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         const identity = editorIdentity(uri);
         if (identity && editorUris.get(identity) === uri) {
           const shared = sharedStories.has(uri);
-          if ((!shared || compilerPaths?.get(uriToFsPath(identity)) === 'story')
+          if ((!shared || canShareStory(uriToFsPath(identity), true))
             && isModelDocument(editorDocument(uri)!, identity)) continue;
           editorUris.delete(identity);
         } else if (canDiscoverWorkspaceFile(path)) continue;
@@ -967,7 +986,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       for (const path of paths) {
         const uri = fsPathToUri(path);
         const editor = editorUris.get(uri);
-        if ((editor !== undefined && !sharedStories.has(editor)) || syncSharedStory(uri, path) || !canDiscoverWorkspaceFile(path)) continue;
+        if ((editor !== undefined && !sharedStories.has(editor)) || !canDiscoverWorkspaceFile(path) || syncSharedStory(uri, path)) continue;
         const text = readDiskSource(uri, path);
         if (text === workspace.documents.getText(uri)) continue;
         if (text === undefined) workspace.documents.close(uri);
@@ -986,11 +1005,17 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       const message = `Workspace scan failed: ${error instanceof Error ? error.message : String(error)}`;
       if (scanError !== message) showError(message);
       scanError = message;
-      editorUris.clear();
       unreadableStories.clear();
-      for (const uri of workspace.documents.getUris()) workspace.documents.close(uri);
+      for (const [identity, uri] of editorUris) {
+        if (!workspace.isDraft(uri)) editorUris.delete(identity);
+      }
+      for (const uri of workspace.documents.getUris()) {
+        if (!workspace.isDraft(uri)) workspace.documents.close(uri);
+      }
       sharedStories.clear();
+      updateFormatContext();
       workspace.setCompilerProject(undefined);
+      if (!workspace.initialized) workspace.initialize(new Map());
       console.error('[spindle-lsp] workspace scan failed:', error);
     } finally {
       if (revision === scanRevision) {
@@ -1099,7 +1124,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, openDocument, ownedDocument, refreshOpenSource,
     watched, shutdown, retire, ready: initialScan,
     acceptsDocument: (doc: TextDocument) => !!scanError || isModelDocument(doc, sourceIdentity(doc.uri)),
-    isCompilerStorySource: (uri: string) => workspace.isCompilerStorySource(uri) && !scanError,
+    hasSharedStorySource,
     isCompilerMember: (path: string) => compilerPaths?.has(path) && !compilerProject?.implicitSources
       && realProjectRoot !== undefined && findProjectRoot(realProjectRoot) === realProjectRoot
       && isRegularFile(resolve(realProjectRoot, COMPILER_CONFIG_FILENAME)),
