@@ -30,6 +30,7 @@ export function searchWorkspaceSymbols(query: string, workspace: WorkspaceModel)
 
   // Passages
   for (const passage of workspace.passages.getAllPassages()) {
+    if (workspace.isDraft(passage.uri)) continue;
     if (lowerQuery && !passage.name.toLowerCase().includes(lowerQuery)) continue;
     results.push({
       name: passage.name,
@@ -71,33 +72,22 @@ export function searchWorkspaceSymbols(query: string, workspace: WorkspaceModel)
   return results;
 }
 
-// ---------------------------------------------------------------------------
-// Plugin wrapper (LSP integration)
-// ---------------------------------------------------------------------------
-
-function toLspRange(r: Range): import('vscode-languageserver').Range {
-  return {
-    start: { line: r.start.line, character: r.start.character },
-    end: { line: r.end.line, character: r.end.character },
-  };
-}
-
 export const workspaceSymbolPlugin: SpindlePlugin = {
   id: 'workspace-symbol',
   capabilities: {
     workspaceSymbolProvider: true,
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onWorkspaceSymbol((params) => {
-      const symbols = searchWorkspaceSymbols(params.query, ctx.workspace);
-      return symbols.map(s => ({
-        name: s.name,
-        kind: s.kind,
-        location: {
-          uri: s.uri,
-          range: toLspRange(s.range),
-        },
-      }));
+    ctx.connection.onWorkspaceSymbol(({ query }) => {
+      const { workspace } = ctx;
+      let symbols = workspace.isSpindleProject() ? searchWorkspaceSymbols(query, workspace) : undefined;
+      for (const uri of workspace.passages.getDocumentUris()) {
+        if (!workspace.isDraft(uri) || !workspace.isSpindleDocument(uri)) continue;
+        const draft = workspace.withDocumentScope(uri, model => searchWorkspaceSymbols(query, model));
+        symbols ??= [];
+        for (const symbol of draft) symbols.push(symbol);
+      }
+      return symbols?.map(({ name, kind, uri, range }) => ({ name, kind, location: { uri, range } })) ?? null;
     });
   },
 };

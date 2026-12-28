@@ -335,6 +335,7 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   usesTwee2(uri: string): boolean {
+    if (this.isDraft(uri)) return usesTwee2(uri);
     const disk = this.diskUri(uri);
     const path = disk.startsWith('file:') ? fileURLToPath(disk) : disk;
     const selected = this.compilerProject?.sourcePaths?.get(path) ?? this.sourcePaths?.get(uri);
@@ -471,6 +472,14 @@ export class WorkspaceModel extends EventEmitter {
   isSpindleProject(): boolean {
     this.ensureCurrent();
     return this.format.isSpindle;
+  }
+
+  /** Check format eligibility from the draft's indexed headers before analyzing its markup. */
+  isSpindleDocument(uri: string): boolean {
+    if (!this.isDraft(uri)) return this.isSpindleProject();
+    if (!this.documents.has(uri)) return false;
+    const formats = storyDataFormats(this.passages.getPassagesInDocument(uri), source => this.documents.getText(source));
+    return resolveStoryFormat(formats).isSpindle;
   }
 
   /** Republish when a disk source changes whether the format can be determined. */

@@ -1284,19 +1284,25 @@ describe('Integration: LSP server over stdio', () => {
     await didChangeFull(session, readme, 2, example.replace('Example', 'Edited'));
     expect(await formatting()).toEqual(expected);
     const draft = 'untitled:Draft';
-    await didOpen(session, draft, ':: Draft\n');
-    if (format === 'Spindle') {
-      const symbols = await session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' });
-      expect(symbols.map(symbol => symbol.name).sort()).toEqual(['Draft', 'Start', 'StoryData']);
-    }
+    const draftText = ':: StoryVariables\n$local = 1\n:: Draft [widget]\n{widget "card"}Card{/widget}\n';
+    await didOpen(session, draft, draftText);
+    const symbols = () => session.conn.sendRequest<SymbolInformation[]>('workspace/symbol', { query: '' });
+    const namesAt = (items: SymbolInformation[], source: string) => items
+      .filter(symbol => symbol.location.uri === source).map(symbol => symbol.name).sort();
+    const draftSymbols = await symbols();
+    expect(namesAt(draftSymbols, draft)).toEqual(['$local', 'Draft', 'StoryVariables', 'card']);
+    expect(namesAt(draftSymbols, uri)).toEqual(format === 'Spindle' ? ['Start', 'StoryData'] : []);
     await didChangeFull(session, draft, 2, `:: StoryData\n{"format":"${format === 'Spindle' ? 'SugarCube' : 'Spindle'}"}\n:: Draft\n`);
     expect(await formatting()).toEqual(expected);
     if (format === 'Spindle') {
+      expect(namesAt(await symbols(), draft)).toEqual([]);
       const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
         textDocument: { uri }, position: { line: 2, character: 5 }, newName: 'Arrival',
       });
       expect(edit.changes?.[uri]).toContainEqual(expect.objectContaining({ newText: '"start":"Arrival",' }));
       expect(edit.changes?.[draft]).toBeUndefined();
+    } else {
+      expect(namesAt(await symbols(), draft)).toEqual(['Draft', 'StoryData']);
     }
   });
 
@@ -1388,7 +1394,10 @@ describe('Integration: LSP server over stdio', () => {
     expect(items.map(item => item.label).sort()).toEqual(['LocalOnly', 'Start']);
   });
 
-  it.each([['Spindle', 'SugarCube', false], ['SugarCube', 'Spindle', false], ['SugarCube', 'Spindle', true]])(
+  it.each([
+    ['Spindle', 'SugarCube', false], ['SugarCube', 'Spindle', false],
+    ['SugarCube', 'Spindle', true], ['Spindle', 'SugarCube', true],
+  ])(
     'formats a %s compiler workspace draft according to its own %s StoryData (compiler Twee 2 mode=%s) (#620)',
     async (projectFormat, draftFormat, twee2Compat) => {
       const dir = makeTempWorkspace({

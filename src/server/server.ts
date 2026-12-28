@@ -438,7 +438,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       if (rescanPending) return false;
       if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method) && (uri === undefined || !model.isDraft(uri))) return false;
     }
-    return uri === undefined ? model.isSpindleProject() : model.withDocumentScope(uri, story => story.isSpindleProject());
+    if (method === 'onWorkspaceSymbol') return true; // Search checks each story's format.
+    return uri === undefined ? model.isSpindleProject() : model.isSpindleDocument(uri);
   };
   const captureEditor = (uri: string) => {
     const document = editorDocument(uri);
@@ -448,7 +449,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   const pluginConnection = gateConnection(connection, async (method, uri) => {
     await initialScan;
     if (!canRunRequest(method, uri)) return false;
-    if (uri !== undefined && model.isDraft(uri)) return true;
+    if (method === 'onWorkspaceSymbol' || (uri !== undefined && model.isDraft(uri))) return true;
     await model.refreshMediaDestinations();
     return canRunRequest(method, uri);
   }, resolveRequestUri, (method, requestedUri, position) => {
