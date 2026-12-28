@@ -1936,6 +1936,24 @@ describe('Integration: LSP server over stdio', () => {
     expect(await documentSymbolNames(session, uriFor(secondary, 'unselected.tw'))).toEqual([]);
   });
 
+  it.skipIf(process.platform === 'win32')('guards edits through the disk URI of a compiler input selected by a secondary-folder link (#652)', async () => {
+    const story = ':: Start\n[[Chapter]]\n';
+    const chapter = ':: Chapter\n';
+    const secondary = makeTempWorkspace({});
+    const alias = join(secondary, 'chapter.tw');
+    const primary = makeTempWorkspace({
+      'story.tw': story, 'chapter.tw': chapter,
+      'twee-ts.config.json': JSON.stringify({ sources: ['story.tw', alias] }),
+    });
+    symlinkSync(join(primary, 'chapter.tw'), alias);
+    const session = await startLsp(primary, {}, {}, [primary, secondary]);
+    const uri = uriFor(primary, 'chapter.tw');
+    const target = { textDocument: { uri: uriFor(primary, 'story.tw') }, position: { line: 1, character: 3 } };
+    expect(await session.conn.sendRequest('textDocument/definition', target)).toMatchObject({ uri });
+    await expect(session.conn.sendRequest('textDocument/rename', { ...target, newName: 'Atrium' }))
+      .rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
+  });
+
   it('publishes the combined diagnostics for an unopened source in two compiler projects (#624)', async () => {
     const shared = makeTempWorkspace({ 'chapter.tw': ':: Chapter\n[[Hall]]\n' });
     const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });

@@ -413,6 +413,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   let workspaceManifests: ReturnType<typeof spindleWorkspaceManifests> = [];
   let compilerPaths: CompilerSources | undefined;
   let compilerProject: CompilerProject | undefined;
+  const secondaryCompilerPaths = new Set<string>();
   let compilerContextPaths = new Set<string>();
   let compilerInputs = new Set<string>();
   let compilerFormatDirs = new Set<string>();
@@ -770,8 +771,21 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   }
 
   function isSecondarySource(uri: string): boolean {
-    return otherRoots.length > 0 && (isInOtherWorkspace(uriToFsPath(uri), workspaceRoot)
-      || isInOtherWorkspace(uriToFsPath(sourceIdentity(uri)), realWorkspaceRoot, true));
+    if (!otherRoots.length) return false;
+    const identity = uriToFsPath(sourceIdentity(uri));
+    return secondaryCompilerPaths.has(identity) || isInOtherWorkspace(uriToFsPath(uri), workspaceRoot)
+      || isInOtherWorkspace(identity, realWorkspaceRoot, true);
+  }
+
+  function updateSecondaryCompilerPaths(project: CompilerProject | undefined): void {
+    secondaryCompilerPaths.clear();
+    if (!otherRoots.length) return;
+    // An edit can target the canonical URI even when the compiler selected a link.
+    for (const [selected, identity] of project?.sourceIdentities ?? []) {
+      if (isInOtherWorkspace(selected, workspaceRoot) || isInOtherWorkspace(selected, realWorkspaceRoot, true)) {
+        secondaryCompilerPaths.add(identity);
+      }
+    }
   }
 
   /** The selected model excludes independently marked and separately declared projects. */
@@ -1038,6 +1052,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       if (revision !== scanRevision) return;
       compilerProject = project;
       compilerPaths = project?.sources;
+      updateSecondaryCompilerPaths(project);
       compilerInputs = watchedPaths(project?.inputs?.filter(input => input !== '-'));
       compilerFormatDirs = watchedPaths(project?.formatDirs);
       compilerContextPaths = watchedPaths([...project?.sourcePaths ?? []]
