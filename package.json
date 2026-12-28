@@ -21,7 +21,7 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@rohal12/spindle": "0.64.69",
     "@rohal12/twee-ts": "^2.1.0",
-    "glob": "^15.0.2",
+    "glob": "^15.0.11",
     "happy-dom": "^21.0.4",
     "koffi": "3.5.1",
     "minimatch": "^11.0.16",
@@ -39,7 +39,7 @@
     "esbuild": "^0.28.2",
     "fallow": "3.58.0",
     "jscpd": "5.4.3",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "publishConfig": {
