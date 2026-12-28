@@ -37,13 +37,14 @@ export function getCompletions(
   position: Position,
   triggerChar: string | undefined,
   workspace: WorkspaceModel,
+  languageId?: string,
 ): CompletionItem[] {
   return workspace.withDocumentScope(uri, model =>
-    model.isSpindleProject() ? completeDocument(uri, position, model) : []);
+    model.isSpindleProject() ? completeDocument(uri, position, model, languageId) : []);
 }
 
-function completeDocument(uri: string, position: Position, workspace: WorkspaceModel): CompletionItem[] {
-  const cursor = markupAt(workspace, uri, position);
+function completeDocument(uri: string, position: Position, workspace: WorkspaceModel, languageId?: string): CompletionItem[] {
+  const cursor = markupAt(workspace, uri, position, languageId);
   // The code and prose of passages Spindle does not read as markup (script,
   // stylesheet, StoryData, StoryVariables, ...) are not story syntax: offer nothing there
   if (!cursor?.passage.isMarkup) return [];
@@ -271,7 +272,7 @@ export const completionsPlugin: SpindlePlugin = {
         character: params.position.character,
       };
       const triggerChar = params.context?.triggerCharacter;
-      return getCompletions(uri, position, triggerChar, ctx.workspace);
+      return getCompletions(uri, position, triggerChar, ctx.workspace, ctx.documentLanguageId?.(uri));
     });
   },
 };

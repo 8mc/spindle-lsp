@@ -124,8 +124,9 @@ export function getSignatureHelp(
   uri: string,
   position: Position,
   workspace: WorkspaceModel,
+  languageId?: string,
 ): SignatureHelpResult | null {
-  const cursor = markupAt(workspace, uri, position);
+  const cursor = markupAt(workspace, uri, position, languageId);
   // script, stylesheet and data passages are not story markup: no macro is being typed there
   if (!cursor?.passage.isMarkup) return null;
 
@@ -237,7 +238,8 @@ export const signaturePlugin: SpindlePlugin = {
   },
   initialize(ctx: PluginContext) {
     ctx.connection.onSignatureHelp(({ textDocument: { uri }, position }): SignatureHelp | null => {
-      const result = ctx.workspace.withDocumentScope(uri, model => getSignatureHelp(uri, position, model));
+      const languageId = ctx.documentLanguageId?.(uri);
+      const result = ctx.workspace.withDocumentScope(uri, model => getSignatureHelp(uri, position, model, languageId));
       if (!result) return null;
 
       const signatures: SignatureInformation[] = result.signatures.map(sig => ({
