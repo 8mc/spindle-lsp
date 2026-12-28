@@ -34,6 +34,9 @@ const PASSAGE = [
   '  b   ',
   'c`}',
   '{/if}',
+  '{custom}',
+  '  Custom content',
+  '{/custom}',
   '<div>',
   '<span>{print `x ${ {a: 1}.a }',
   '  y   z`}</span>',
@@ -61,6 +64,7 @@ function expectFormatted(source: string, output: string, eol: string): void {
   expect(output.endsWith(eol)).toBe(true);
   // Something was formatted: the header lost its trailing spaces
   expect(output.startsWith(`:: Start${eol}`)).toBe(true);
+  expect(output).toContain(withEol('{custom}\n  Custom content\n{/custom}\n', eol));
 }
 
 it.each(['cli', 'mcp'])('ignores literal script closers through %s formatting (#351)', async entrypoint => {

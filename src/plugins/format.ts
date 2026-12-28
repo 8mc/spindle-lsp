@@ -88,6 +88,7 @@ function snapshotIsBlock(workspace: WorkspaceModel): (name: string) => boolean {
   );
   const inferred = new Set<string>();
   for (const uri of workspace.documents.getUris()) {
+    if (workspace.isDraft(uri)) continue;
     for (const passage of workspace.markup.get(uri)?.passages ?? []) {
       for (const token of macroTokens(passage)) {
         if (token.isClose) inferred.add(token.name.toLowerCase());
@@ -342,7 +343,7 @@ export const formatPlugin: SpindlePlugin = {
         if (!workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
         const doc = TextDocument.create(uri, 'twee', 0, text);
         const options: FormatOptions = {
-          isBlock: name => workspace.isContainer(name),
+          isBlock: snapshotIsBlock(workspace),
           isDedentingSubMacro: name => DEFAULT_DEDENTING.has(name.toLowerCase()),
           filePath: workspace.formattingPath(requestedUri),
           tagAliases: workspace.tagAliases,

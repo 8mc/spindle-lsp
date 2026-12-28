@@ -22,6 +22,7 @@ export interface DefinitionResult {
  *  - Passage name written out ([[link]], a quoted goto/include/link/watch/dialog
  *    argument, in labels and attribute values too) -> jump to passage header
  *  - Widget name in {widgetName} -> jump to widget definition
+ *  - Story or transient variable -> jump to its effective declaration
  * Authored lookups can locate drafts and code passages. The editor uses
  * runtime passage targets when following passage references.
  */
@@ -51,7 +52,13 @@ function definitionAt(
   const widgetResult = getWidgetDefinition(uri, position, workspace);
   if (widgetResult) return widgetResult;
 
-  return null;
+  const variable = workspace.variables.referenceAt(uri, position);
+  if (!variable) return null;
+  const declarations = variable.sigil === '$' ? workspace.variables.getDeclared() : workspace.variables.getDeclaredTransient();
+  const declaration = declarations.get(variable.name);
+  return declaration?.declarationUri && declaration.declarationRange
+    ? { uri: declaration.declarationUri, range: declaration.declarationRange }
+    : null;
 }
 
 // ---------------------------------------------------------------------------

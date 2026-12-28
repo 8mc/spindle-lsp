@@ -861,6 +861,12 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     updateFormatContext();
   }
 
+  function syncUnindexedEditorDocuments(): void {
+    for (const [uri, identity] of [...documentIdentities].reverse()) {
+      if (!editorUris.has(identity)) syncEditorDocument(documents.get(uri)!, identity);
+    }
+  }
+
   function open({ textDocument }: DidOpenTextDocumentParams): void {
     if (!workspace) return;
     const doc = TextDocument.create(
@@ -1061,10 +1067,11 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         .filter(([path]) => !compilerPaths?.has(path))
         .flatMap(([path, selected]) => [path, selected]));
       watchCompilerSources();
+      // Source membership is already known even when the story format is not.
+      for (const [uri, identity] of documentIdentities) updateFileDraft(documents.get(uri)!, identity);
       const formatError = compilerFormatError(project);
       if (formatError) throw formatError;
       scanError = undefined;
-      for (const [uri, identity] of documentIdentities) updateFileDraft(documents.get(uri)!, identity);
       for (const uri of workspace.documents.getUris()) {
         const path = uriToFsPath(uri);
         const identity = editorIdentity(uri);
@@ -1080,9 +1087,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       for (const uri of unreadableStories.keys()) {
         if (!canDiscoverWorkspaceFile(uriToFsPath(uri))) unreadableStories.delete(uri);
       }
-      for (const [uri, identity] of [...documentIdentities].reverse()) {
-        if (!editorUris.has(identity)) syncEditorDocument(documents.get(uri)!, identity);
-      }
+      syncUnindexedEditorDocuments();
       const initialContents = new Map<string, string>();
       for (const path of paths) {
         const uri = fsPathToUri(path);
@@ -1117,6 +1122,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       updateFormatContext();
       workspace.setCompilerProject(undefined);
       if (!workspace.initialized) workspace.initialize(new Map());
+      syncUnindexedEditorDocuments();
       console.error('[spindle-lsp] workspace scan failed:', error);
     } finally {
       if (revision === scanRevision) {
