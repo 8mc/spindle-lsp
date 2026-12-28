@@ -19,6 +19,8 @@ import { PassageNameEditor } from './code-actions/passage-edits.js';
 import { buildLineStarts, offsetToPosition as textPosition, splitLines } from '../core/text.js';
 import { encodePassageName } from '../core/parsing/passage-parser.js';
 
+const QUICK_FIX = 'quickfix';
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -184,7 +186,7 @@ function fixUndefinedMacro(
   if (data?.kind !== 'unknown-macro') return [];
   const actions: CodeAction[] = data.suggestions.map(suggestion => ({
     title: `Change to '{${suggestion}}'`,
-    kind: 'quickfix',
+    kind: QUICK_FIX,
     diagnosticCodes: [DiagnosticCode.UndefinedMacro],
     edits: [{ uri, range: data.nameRange, newText: suggestion }],
   }));
@@ -209,7 +211,7 @@ function prepareMacroConfig(
   let configUri = editor?.uri ?? diskUri;
   const action = (macroName: string) => ({
     title: `Add '${macroName}' to ${basename(configPath)}`,
-    kind: 'quickfix',
+    kind: QUICK_FIX,
     diagnosticCodes: [DiagnosticCode.UndefinedMacro],
   });
 
@@ -490,7 +492,7 @@ function prepareDeclaration(workspace: WorkspaceModel, sigil: '$' | '%', options
       if (opposite.has(name) || options.hasVariableDeclarationConflict?.(passage, name)) return null;
       action = {
         title: `Declare '${sigil}${name}' in ${sigil === '$' ? 'StoryVariables' : 'StoryTransients'}`,
-        kind: 'quickfix',
+        kind: QUICK_FIX,
         diagnosticCodes: [sigil === '$' ? DiagnosticCode.UndeclaredVariable : DiagnosticCode.UndeclaredTransient],
         edits: [{ uri: passage.uri, range: insertion.range, newText: insertion.newText + `${sigil}${name} = 0${eol}` }],
       };
@@ -522,7 +524,7 @@ function fixNoStoryVariables(
 
   return {
     title: 'Create StoryVariables passage',
-    kind: 'quickfix',
+    kind: QUICK_FIX,
     diagnosticCodes: [DiagnosticCode.NoStoryVariables],
     edits: [{ uri: targetUri, ...edit }],
   };
@@ -538,7 +540,7 @@ function fixUnclosedBlock(uri: string, diag: SpindleDiagnostic): CodeAction[] {
   const { closer, at, prefix = '' } = diag.data;
   return [{
     title: `Insert ${closer}`,
-    kind: 'quickfix',
+    kind: QUICK_FIX,
     diagnosticCodes: [diag.code],
     edits: [{ uri, range: { start: at, end: at }, newText: prefix + closer }],
   }];
@@ -554,7 +556,7 @@ function passageAction(uri: string, diag: SpindleDiagnostic, name: string, title
   const edit = editPassage(diag, name);
   if (!edit) return;
   return {
-    title, kind: 'quickfix', diagnosticCodes: [diag.code],
+    title, kind: QUICK_FIX, diagnosticCodes: [diag.code],
     ...(edit === 'deferred' ? { deferred: true, edits: [] } : { edits: [{ uri, ...edit }] }),
   };
 }
@@ -589,7 +591,7 @@ function passageCreation(uri: string, name: string, workspace: WorkspaceModel, a
   if (text === undefined || workspace.hasPassageName(name) || encoded === undefined || !emptyPassageIsDestination(name)) return;
   const edit = append(`\n:: ${encoded}\n`);
   return {
-    title: `Create passage '${name}'`, kind: 'quickfix',
+    title: `Create passage '${name}'`, kind: QUICK_FIX,
     diagnosticCodes: [DiagnosticCode.BrokenPassageLink], edits: [{ uri, ...edit }],
   };
 }
@@ -632,7 +634,7 @@ export const codeActionsPlugin: SpindlePlugin = {
   id: 'code-actions',
   capabilities: {
     codeActionProvider: {
-      codeActionKinds: ['quickfix'],
+      codeActionKinds: [QUICK_FIX],
     },
     executeCommandProvider: { commands: [APPLY_CODE_ACTION] },
   },
@@ -653,6 +655,8 @@ export const codeActionsPlugin: SpindlePlugin = {
       return null;
     });
     ctx.connection.onCodeAction((params) => {
+      const { only } = params.context;
+      if (only && !only.some(kind => kind === QUICK_FIX || kind === '')) return [];
       const { uri } = params.textDocument;
       if (!isCurrentTarget(uri)) return [];
       // Convert LSP diagnostics back to our Diagnostic type

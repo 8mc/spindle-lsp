@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection,
+  createMessageConnection, StreamMessageReader, StreamMessageWriter, type MessageConnection, type TextEdit,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { compile, parseTwee, StoryBuilder } from '@rohal12/twee-ts';
@@ -34,6 +34,9 @@ const PASSAGE = [
   '  b   ',
   'c`}',
   '{/if}',
+  '{custom}',
+  '  Custom content',
+  '{/custom}',
   '<div>',
   '<span>{print `x ${ {a: 1}.a }',
   '  y   z`}</span>',
@@ -61,6 +64,7 @@ function expectFormatted(source: string, output: string, eol: string): void {
   expect(output.endsWith(eol)).toBe(true);
   // Something was formatted: the header lost its trailing spaces
   expect(output.startsWith(`:: Start${eol}`)).toBe(true);
+  expect(output).toContain(withEol('{custom}\n  Custom content\n{/custom}\n', eol));
 }
 
 it.each(['cli', 'mcp'])('ignores literal script closers through %s formatting (#351)', async entrypoint => {
@@ -321,6 +325,19 @@ for (const [label, eol] of [['LF', '\n'], ['CRLF', '\r\n']] as const) {
         try { await conn.sendRequest('shutdown'); await conn.sendNotification('exit'); } catch { /* gone */ }
         conn.dispose();
         kill();
+      });
+
+      it(`uses inferred containers and known inline roles in a partial selection (${label}, #656)`, async () => {
+        const text = withEol(':: Start   \n{custom}\nCustom content\n{/custom}\n{print "x"}\n  Inline content\n{/print}\n', eol);
+        await conn.sendNotification('textDocument/didChange', {
+          textDocument: { uri, version: 2 }, contentChanges: [{ text }],
+        });
+        const edits = await conn.sendRequest<TextEdit[]>('textDocument/rangeFormatting', {
+          textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+          range: { start: { line: 2, character: 0 }, end: { line: 6, character: 0 } },
+        });
+        expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 2, text), edits))
+          .toBe(text.replace('Custom content', '  Custom content').replace('  Inline content', 'Inline content'));
       });
 
       for (const method of ['textDocument/formatting', 'textDocument/rangeFormatting'] as const) {

@@ -1086,6 +1086,26 @@ describe('Integration: LSP server over stdio', () => {
     expect((await request([fresh])).map(action => action.title)).toContain(title);
   });
 
+  it('only returns passage creation when the requested action kinds admit quick fixes (#657)', async () => {
+    const text = ':: StoryVariables\n:: Start\n[[Missing]]\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': text });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, text);
+    const diagnostic = (await session.waitForDiagnostics(uri, hasCode('SP300'))).find(d => d.code === 'SP300')!;
+    const request = (only?: string[]) => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic], only },
+    });
+    for (const only of [['source.fixAll'], ['quickfix.spindle'], []]) {
+      expect(await request(only)).toEqual([]);
+    }
+    for (const only of [undefined, ['quickfix'], ['source.fixAll', 'quickfix'], ['']]) {
+      expect(await request(only)).toContainEqual(expect.objectContaining({
+        title: "Create passage 'Missing'", kind: 'quickfix', edit: expect.any(Object),
+      }));
+    }
+  });
+
   it('includes unopened references in an immediate rename and preserves the open buffer (#195)', async () => {
     const dir = makeTempWorkspace({
       'package.json': '{}', 'declarations.tw': ':: StoryVariables\n$disk = 1\n', 'start.tw': ':: Start\n{$x}\n',
@@ -1360,6 +1380,31 @@ describe('Integration: LSP server over stdio', () => {
       expect(edit.changes?.[target]).toHaveLength(2);
     }
     expect(await documentSymbolNames(session, draft)).toEqual(['Start', 'Hall']);
+  });
+
+  it('finds story and transient definitions in sibling sources and standalone drafts (#658)', async () => {
+    const defaults = ':: StoryVariables\n$gold = 1\n:: StoryTransients\n%round = 2\n';
+    const story = ':: Start\n{print $gold}\n{print %round}\n{print $missing}\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw","defaults.tw"]}',
+      'story.tw': story, 'defaults.tw': defaults,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const draft = 'untitled:Draft';
+    await didOpen(session, uri, story);
+    await didOpen(session, draft, defaults + story);
+    for (const [source, target, lineOffset] of [[uri, uriFor(dir, 'defaults.tw'), 0], [draft, draft, 4]] as const) {
+      const definition = (line: number) => session.conn.sendRequest<Location | null>('textDocument/definition', {
+        textDocument: { uri: source }, position: { line: line + lineOffset, character: 9 },
+      });
+      for (const [use, declaration, length] of [[1, 1, 5], [2, 3, 6]]) {
+        expect(await definition(use)).toEqual({
+          uri: target, range: { start: { line: declaration, character: 0 }, end: { line: declaration, character: length } },
+        });
+      }
+      expect(await definition(3)).toBeNull();
+    }
   });
 
   it('resolves and renames a draft’s local widgets and variables in a compiler project (#606)', async () => {
@@ -3093,6 +3138,32 @@ describe('Integration: LSP server over stdio', () => {
     writeFileSync(join(dir, 'missing.tw'), ':: Recovered\n');
     await watchedFileChanged(session, uriFor(dir, 'missing.tw'), 1);
     await expect.poll(async () => (await symbols())?.map(s => s.name).sort()).toEqual(['Recovered', 'Updated']);
+  });
+
+  it('reconciles draft membership on failed scans while the chapter stays open (#655)', async () => {
+    const config = 'twee-ts.config.json';
+    const dir = makeTempWorkspace({
+      [config]: '{"sources":["main.tw"]}', 'main.tw': ':: Start\n', 'chapter.tw': ':: Chapter\n',
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'chapter.tw');
+    const text = '::  Live Chapter\n';
+    await didOpen(session, uri, text);
+    const format = () => session.conn.sendRequest<TextEdit[] | null>('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    const edit = [expect.objectContaining({ newText: ':: Live Chapter\n' })];
+    expect(await format()).toEqual(edit);
+
+    async function rescan(sources: string[], missing: string): Promise<void> {
+      writeFileSync(join(dir, config), JSON.stringify({ sources: [...sources, missing] }));
+      await watchedFileChanged(session, uriFor(dir, config), 2);
+      await expect.poll(() => session.errors).toContainEqual(expect.stringContaining(missing));
+    }
+    await rescan(['main.tw', 'chapter.tw'], 'first-missing.tw');
+    expect(await format()).toBeNull();
+    await rescan(['main.tw'], 'second-missing.tw');
+    expect(await format()).toEqual(edit);
   });
 
   it.each([false, true])('keeps draft features available after a compiler scan failure (initial failure=%s, #642)',
