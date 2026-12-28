@@ -1693,6 +1693,40 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.conn.sendRequest('textDocument/definition', fromRemote)).toBeNull();
   });
 
+  it.each([false, true])('shares a live Twee source with an automatically discovered story (initial overlay=%s, #639, #641)',
+    async initialOverlay => {
+      const story = ':: Start\n[[Chapter]]\n';
+      const automatic = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story, 'chapter.tw': ':: Chapter\n' });
+      const compiler = makeTempWorkspace({
+        'story.tw': story,
+        'twee-ts.config.json': JSON.stringify({ sources: ['story.tw', join(automatic, 'chapter.tw')] }),
+      });
+      const session = await startLsp(null);
+      const chapter = uriFor(automatic, 'chapter.tw');
+      const first = uriFor(compiler, 'story.tw');
+      const second = uriFor(automatic, 'story.tw');
+      const target = (uri: string) => ({ textDocument: { uri }, position: { line: 1, character: 3 } });
+      const definition = (uri: string) => session.conn.sendRequest('textDocument/definition', target(uri));
+      await didOpen(session, first, story);
+      expect(await definition(first)).toMatchObject({ uri: chapter, range: { start: { line: 0 } } });
+
+      const live = ':: Intro\n:: Chapter\n';
+      if (initialOverlay) await didOpen(session, chapter, live);
+      await didOpen(session, second, story);
+      expect(await definition(second)).toMatchObject({ uri: chapter, range: { start: { line: initialOverlay ? 1 : 0 } } });
+      await expect(session.conn.sendRequest('textDocument/rename', { ...target(first), newName: 'New Chapter' }))
+        .rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
+
+      if (!initialOverlay) await didOpen(session, chapter, live);
+      expect(await definition(second)).toMatchObject({ uri: chapter, range: { start: { line: 1 } } });
+      await didChangeFull(session, chapter, 2, ':: Revised\n:: Chapter\n');
+      await didChangeFull(session, second, 2, ':: Start\n[[Revised]]\n');
+      expect(await definition(second)).toMatchObject({ uri: chapter, range: { start: { line: 0 } } });
+      await didClose(session, chapter);
+      expect(await definition(second)).toBeNull();
+      expect(await definition(first)).toMatchObject({ uri: chapter, range: { start: { line: 0 } } });
+    });
+
   it('moves a live rootless buffer as nested project markers are created and removed (#613)', async () => {
     const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': ':: Start\n' });
     mkdirSync(join(dir, 'nested'));
@@ -1797,7 +1831,7 @@ describe('Integration: LSP server over stdio', () => {
     expect(symbols.map(symbol => symbol.name).sort()).toEqual(['Chapter', 'Start', 'Start']);
     await expect(session.conn.sendRequest('textDocument/rename', {
       textDocument: { uri: uriFor(first, 'story.tw') }, position: { line: 1, character: 3 }, newName: 'New Chapter',
-    })).rejects.toThrow('another active compiler project');
+    })).rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
   });
 
   it('refuses passage rename when it would rewrite a shared link to a different project’s passage (#627)', async () => {
@@ -1814,7 +1848,7 @@ describe('Integration: LSP server over stdio', () => {
     }
     await expect(session.conn.sendRequest('textDocument/rename', {
       textDocument: { uri: uriFor(first, 'story.tw') }, position: { line: 0, character: 4 }, newName: 'New Hall',
-    })).rejects.toThrow('another active compiler project');
+    })).rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
   });
 
   it.each([true, false])('refuses variable and widget renames that edit a shared source (shared declarations=%s, #629)',
@@ -1832,7 +1866,7 @@ describe('Integration: LSP server over stdio', () => {
       const line = sharedDeclarations ? 1 : 5;
       for (const [position, newName] of [[{ line, character: 10 }, 'tokens'], [{ line: line + 1, character: 3 }, 'tile']] as const) {
         await expect(session.conn.sendRequest('textDocument/rename', { textDocument, position, newName }))
-          .rejects.toThrow('another active compiler project');
+          .rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
       }
     });
 
@@ -2804,6 +2838,52 @@ describe('Integration: LSP server over stdio', () => {
     await watchedFileChanged(session, uriFor(dir, 'missing.tw'), 1);
     await expect.poll(async () => (await symbols())?.map(s => s.name).sort()).toEqual(['Recovered', 'Updated']);
   });
+
+  it.each([false, true])('keeps draft features available after a compiler scan failure (initial failure=%s, #642)',
+    async initialFailure => {
+      const config = '{"sources":["story.tw"]}';
+      const story = ':: ProjectOnly\n';
+      const dir = makeTempWorkspace({ 'twee-ts.config.json': initialFailure ? '{' : config, 'story.tw': story });
+      const session = await startLsp(dir);
+      const project = uriFor(dir, 'story.tw');
+      const uri = 'untitled:Draft';
+      const textDocument = { uri };
+      const text = '::  Draft\n[[Draft]]\n[[ProjectOnly]]\n';
+      const definition = (line: number) => session.conn.sendRequest('textDocument/definition', {
+        textDocument, position: { line, character: 3 },
+      });
+      const symbols = async () => (await session.conn.sendRequest<SymbolInformation[] | null>('workspace/symbol', { query: '' }))
+        ?.map(symbol => symbol.name).sort();
+      await didOpen(session, project, story);
+      if (initialFailure) expect(await symbols()).toBeUndefined();
+      await didOpen(session, uri, text);
+
+      if (!initialFailure) {
+        expect(await symbols()).toEqual(['Draft', 'ProjectOnly']);
+        writeFileSync(join(dir, 'twee-ts.config.json'), '{');
+        await watchedFileChanged(session, uriFor(dir, 'twee-ts.config.json'), 2);
+      }
+      await expect.poll(() => session.errors).toEqual([expect.stringContaining('Workspace scan failed')]);
+      expect(await symbols()).toEqual(['Draft']);
+      expect(await definition(1)).toMatchObject({ uri });
+      expect(await definition(2)).toBeNull();
+      const edits = await session.conn.sendRequest<TextEdit[]>('textDocument/formatting', {
+        textDocument, options: { insertSpaces: true, tabSize: 2 },
+      });
+      expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, text), edits)).toBe(text.replace('::  Draft', ':: Draft'));
+      await didChangeFull(session, uri, 2, ':: Updated\n[[Updated]]\n');
+      expect(await symbols()).toEqual(['Updated']);
+      expect(await definition(1)).toMatchObject({ uri });
+      await didClose(session, uri);
+      expect(await symbols()).toBeUndefined();
+      await didOpen(session, uri, ':: Updated\n');
+
+      writeFileSync(join(dir, 'twee-ts.config.json'), config);
+      await watchedFileChanged(session, uriFor(dir, 'twee-ts.config.json'), 2);
+      await expect.poll(symbols).toEqual(['ProjectOnly', 'Updated']);
+      await didClose(session, uri);
+      expect(await symbols()).toEqual(['ProjectOnly']);
+    });
 
   it('loads stories when a linked workspace folder belongs to a marked project (#425)', async () => {
     const dir = makeTempWorkspace({ 'package.json': '{}' });
