@@ -1,5 +1,6 @@
 import type { ServerCapabilities, Connection, PublishDiagnosticsParams } from 'vscode-languageserver';
 import type { WorkspaceModel } from '../workspace/workspace-model.js';
+import type { Passage } from '../types.js';
 
 /** Original editor URI when the request was routed to an equivalent buffer. */
 export const requestedDocumentUri = Symbol('requestedDocumentUri');
@@ -49,6 +50,8 @@ export interface PluginContext {
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
   /** Whether another active project includes this source or could include it after pending discovery. */
   isSharedPassageSource?(uri: string, options?: { includePendingProjects?: boolean }): boolean;
+  /** Whether appending this declaration could conflict in another story that uses the source. */
+  hasVariableDeclarationConflict?(passage: Passage, name: string): boolean;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */
   documentVersion?(uri: string): number | null;
 }

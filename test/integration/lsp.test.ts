@@ -1838,28 +1838,102 @@ describe('Integration: LSP server over stdio', () => {
     expect(await documentSymbolNames(session, uri)).toEqual(['StillUnsaved']);
   });
 
-  it.each([false, true])('isolates an excluded draft at open (initial scan complete=%s) (#645)', async scanned => {
-    const story = ':: StoryVariables\n:: Start\n[[Scratch]]\n';
-    const draft = ':: Scratch\n[[Scratch]]\n';
-    const dir = makeTempWorkspace({
-      'story.tw': story, 'draft.tw': draft, 'twee-ts.config.json': '{"sources":["story.tw"]}',
+  it.each([[false, false], [false, true], [true, false], [true, true]])(
+    'isolates an excluded draft at open (rooted=%s, initial scan complete=%s) (#645, #651)', async (rooted, scanned) => {
+      const story = ':: StoryVariables\n:: Start\n[[Scratch]]\n';
+      const draft = ':: Scratch\n[[Scratch]]\n';
+      const dir = makeTempWorkspace({
+        'story.tw': story, 'draft.tw': draft, 'twee-ts.config.json': '{"sources":["story.tw"]}',
+      });
+      const session = await startLsp(rooted ? dir : null);
+      const main = uriFor(dir, 'story.tw');
+      const uri = uriFor(dir, 'draft.tw');
+      if (scanned) {
+        await didOpen(session, main, story);
+        await documentSymbolNames(session, main);
+      }
+      await didOpen(session, uri, draft);
+      expect(await documentSymbolNames(session, uri)).toEqual(['Scratch']);
+      expect(await session.conn.sendRequest('textDocument/definition', {
+        textDocument: { uri }, position: { line: 1, character: 3 },
+      })).toMatchObject({ uri });
+      if (!scanned) await didOpen(session, main, story);
+      expect(await session.conn.sendRequest('textDocument/definition', {
+        textDocument: { uri: main }, position: { line: 2, character: 3 },
+      })).toBeNull();
+      await didClose(session, uri);
+      expect(await documentSymbolNames(session, uri)).toEqual([]);
     });
+
+  it('reassigns an open chapter when a compiler first discovers it and retains that compiler owner (#650)', async () => {
+    const shared = makeTempWorkspace({ 'package.json': '{}', 'chapter.tw': ':: Chapter\n[[Start]]\n' });
+    const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
+    const first = makeTempWorkspace({ 'story.tw': ':: Start\n', 'twee-ts.config.json': config });
+    const second = makeTempWorkspace({ 'story.tw': ':: Start\n', 'twee-ts.config.json': config });
+    const session = await startLsp(null, {}, { workspace: { workspaceEdit: { documentChanges: true } } });
+    const uri = uriFor(shared, 'chapter.tw');
+    const definition = () => session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri }, position: { line: 2, character: 3 },
+    });
+    await didOpen(session, uri, ':: Chapter\n[[Start]]\n');
+    await didChangeFull(session, uri, 2, ':: Unsaved\n\n[[Start]]\n');
+    expect(await definition()).toBeNull();
+    const firstStory = uriFor(first, 'story.tw');
+    await didOpen(session, firstStory, ':: Start\n');
+    expect(await definition()).toMatchObject({ uri: firstStory });
+    const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 0, character: 4 }, newName: 'Renamed',
+    });
+    expect(rename.documentChanges).toEqual([expect.objectContaining({ textDocument: { uri, version: 2 } })]);
+    await didOpen(session, uriFor(second, 'story.tw'), ':: Start\n');
+    expect(await definition()).toMatchObject({ uri: firstStory });
+    expect(await documentSymbolNames(session, uri)).toEqual(['Unsaved']);
+  });
+
+  it('routes a new shared chapter to the active compiler and keeps the idle project’s edit safeguard (#653)', async () => {
+    const chapter = ':: Chapter\n[[Hall]]\n';
+    const story = ':: Hall\n';
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
+    const first = makeTempWorkspace({ 'story.tw': story + ':: Closed project only\n', 'twee-ts.config.json': config });
+    const second = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
     const session = await startLsp(null);
-    const main = uriFor(dir, 'story.tw');
-    const uri = uriFor(dir, 'draft.tw');
-    if (scanned) {
-      await didOpen(session, main, story);
-      await documentSymbolNames(session, main);
-    }
-    await didOpen(session, uri, draft);
-    expect(await documentSymbolNames(session, uri)).toEqual(['Scratch']);
-    expect(await session.conn.sendRequest('textDocument/definition', {
-      textDocument: { uri }, position: { line: 1, character: 3 },
-    })).toMatchObject({ uri });
-    if (!scanned) await didOpen(session, main, story);
-    expect(await session.conn.sendRequest('textDocument/definition', {
-      textDocument: { uri: main }, position: { line: 2, character: 3 },
+    const firstStory = uriFor(first, 'story.tw');
+    await didOpen(session, firstStory, story + ':: Closed project only\n');
+    await documentSymbolNames(session, firstStory);
+    await didClose(session, firstStory);
+    await didOpen(session, uriFor(second, 'story.tw'), story);
+    await documentSymbolNames(session, uriFor(second, 'story.tw'));
+    const uri = uriFor(shared, 'chapter.tw');
+    await didOpen(session, uri, chapter);
+    const target = { textDocument: { uri }, position: { line: 1, character: 3 } };
+    expect(await session.conn.sendRequest('textDocument/definition', target)).toMatchObject({ uri: uriFor(second, 'story.tw') });
+    expect(await session.conn.sendRequest('workspace/symbol', { query: 'Closed project only' })).toEqual([]);
+    await expect(session.conn.sendRequest('textDocument/rename', { ...target, newName: 'Atrium' }))
+      .rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
+  });
+
+  it('indexes explicit compiler inputs in secondary roots and guards edits to them (#652)', async () => {
+    const story = ':: Start\n[[Chapter]]\n';
+    const chapter = ':: Chapter\n';
+    const secondary = makeTempWorkspace({ 'chapter.tw': chapter, 'unselected.tw': ':: Unselected\n' });
+    const primary = makeTempWorkspace({
+      'story.tw': story,
+      'twee-ts.config.json': JSON.stringify({ sources: ['story.tw', join(secondary, 'chapter.tw')] }),
+    });
+    const session = await startLsp(primary, {}, {}, [primary, secondary]);
+    const uri = uriFor(secondary, 'chapter.tw');
+    const target = { textDocument: { uri: uriFor(primary, 'story.tw') }, position: { line: 1, character: 3 } };
+    const definition = () => session.conn.sendRequest('textDocument/definition', target);
+    expect(await definition()).toMatchObject({ uri, range: { start: { line: 0 } } });
+    await didOpen(session, uri, ':: Preface\n' + chapter);
+    expect(await definition()).toMatchObject({ uri, range: { start: { line: 1 } } });
+    expect(await session.conn.sendRequest('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
     })).toBeNull();
+    await expect(session.conn.sendRequest('textDocument/rename', { ...target, newName: 'Atrium' }))
+      .rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
+    expect(await documentSymbolNames(session, uriFor(secondary, 'unselected.tw'))).toEqual([]);
   });
 
   it('publishes the combined diagnostics for an unopened source in two compiler projects (#624)', async () => {
@@ -1949,6 +2023,61 @@ describe('Integration: LSP server over stdio', () => {
       textDocument: { uri: other }, position: { line: 2, character: 3 },
     })).toMatchObject({ uri: other });
   });
+
+  it('withholds StoryVariables creation in a source that could replace another story’s defaults (#648)', async () => {
+    const chapter = ':: Chapter\n{$kept}\n';
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const compiler = (name: string, story: string, sources: string[]) => {
+      mkdirSync(join(shared, name));
+      writeFileSync(join(shared, name, 'story.tw'), story);
+      writeFileSync(join(shared, name, 'twee-ts.config.json'), JSON.stringify({ sources }));
+      return uriFor(shared, `${name}/story.tw`);
+    };
+    const first = ':: Start\n';
+    const second = ':: StoryVariables\n$kept = 7\n:: Start\n';
+    const firstUri = compiler('first', first, ['../chapter.tw', 'story.tw']);
+    const secondUri = compiler('second', second, ['story.tw', '../chapter.tw']);
+    const session = await startLsp(null);
+    const uri = uriFor(shared, 'chapter.tw');
+    await didOpen(session, firstUri, first);
+    await documentSymbolNames(session, firstUri);
+    await didOpen(session, uri, chapter);
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP202'));
+    const titles = async () => (await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+    })).map(action => action.title);
+    expect(await titles()).toContain('Create StoryVariables passage');
+    await didOpen(session, secondUri, second);
+    expect(await titles()).not.toContain('Create StoryVariables passage');
+  });
+
+  it.each([
+    ['$', '%', 'StoryVariables', 'StoryTransients', 'SP200'],
+    ['%', '$', 'StoryTransients', 'StoryVariables', 'SP203'],
+  ])('checks shared %s declarations against the other project’s %s namespace (#649)',
+    async (sigil, opposite, scope, oppositeScope, code) => {
+      const shared = makeTempWorkspace({ 'defaults.tw': `:: ${scope}\n${sigil}kept = 7\n` });
+      const config = JSON.stringify({ sources: ['story.tw', join(shared, 'defaults.tw')] });
+      const story = `:: Start\n{${sigil}collision}\n{${sigil}available}\n`;
+      const other = `:: Start\n:: ${oppositeScope}\n${opposite}collision = 1\n`;
+      const first = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+      const second = makeTempWorkspace({ 'story.tw': other, 'twee-ts.config.json': config });
+      const session = await startLsp(null);
+      const uri = uriFor(first, 'story.tw');
+      const otherUri = uriFor(second, 'story.tw');
+      await didOpen(session, uri, story);
+      const diagnostics = await session.waitForDiagnostics(uri, hasCode(code));
+      const titles = async () => (await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+      })).map(action => action.title);
+      const conflicting = `Declare '${sigil}collision' in ${scope}`;
+      const safe = `Declare '${sigil}available' in ${scope}`;
+      expect(await titles()).toEqual(expect.arrayContaining([conflicting, safe]));
+      await didOpen(session, otherUri, other);
+      expect(await titles()).toEqual([safe]);
+      await didChangeFull(session, otherUri, 2, other.replace('collision', 'unrelated'));
+      expect(await titles()).toEqual(expect.arrayContaining([conflicting, safe]));
+    });
 
   it.each([true, false])('refuses variable and widget renames that edit a shared source (shared declarations=%s, #629)',
     async sharedDeclarations => {
