@@ -40,6 +40,7 @@ export interface CodeActionOptions {
   /** Workspace root (filesystem path or file:// URI) used to locate the project config. */
   workspaceRoot?: string;
   openDocument?: PluginContext['openDocument'];
+  isSharedPassageSource?: PluginContext['isSharedPassageSource'];
   /** Aggregate rewritten passage characters to validate eagerly; selection uses Infinity. */
   passageEditBudget?: number;
 }
@@ -91,7 +92,9 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   };
   const creations = new Map<string, CodeAction | undefined>();
   let appendPassage: ((body: string) => TextEdit) | undefined;
+  let sharedSource: boolean | undefined;
   const createPassage = (name: string) => {
+    if (sharedSource ??= options.isSharedPassageSource?.(uri, { includePendingProjects: true }) ?? false) return;
     if (!creations.has(name)) {
       if (!appendPassage) {
         const text = workspace.documents.getText(uri) ?? '';
@@ -639,6 +642,7 @@ export const codeActionsPlugin: SpindlePlugin = {
       if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)
         || (diagnostic.code !== DiagnosticCode.BrokenPassageLink && diagnostic.code !== DiagnosticCode.UnquotedPassageName)) return null;
       const action = computeCodeActions(uri, [diagnostic], ctx.workspace, {
+        isSharedPassageSource: ctx.isSharedPassageSource,
         passageEditBudget: Infinity,
       }).find(action => action.title === title && !action.deferred);
       if (action?.edits.every(edit => isCurrentTarget(edit.uri))) {
@@ -680,6 +684,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         {
           workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
           openDocument: ctx.openDocument,
+          isSharedPassageSource: ctx.isSharedPassageSource,
           // Clients without server-applied edits need complete direct edits.
           passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
         },
