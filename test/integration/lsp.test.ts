@@ -1725,6 +1725,18 @@ describe('Integration: LSP server over stdio', () => {
       await didClose(session, chapter);
       expect(await definition(second)).toBeNull();
       expect(await definition(first)).toMatchObject({ uri: chapter, range: { start: { line: 0 } } });
+
+      await didOpen(session, chapter, ':: Revised\n:: Chapter\n');
+      expect(await definition(second)).toMatchObject({ uri: chapter, range: { start: { line: 0 } } });
+      unlinkSync(join(automatic, 'chapter.tw'));
+      await watchedFileChanged(session, chapter, 3);
+      await didChangeFull(session, chapter, 2, ':: Intro\n:: Revised\n');
+      expect(await definition(second)).toMatchObject({ uri: chapter, range: { start: { line: 1 } } });
+      writeFileSync(join(automatic, 'spindle.config.json'), '{}');
+      await watchedFileChanged(session, uriFor(automatic, 'spindle.config.json'), 1);
+      expect(await definition(second)).toMatchObject({ uri: chapter, range: { start: { line: 1 } } });
+      await didClose(session, chapter);
+      expect(await definition(second)).toBeNull();
     });
 
   it('moves a live rootless buffer as nested project markers are created and removed (#613)', async () => {

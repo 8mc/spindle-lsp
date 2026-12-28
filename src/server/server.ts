@@ -744,8 +744,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       && findProjectRoot(realDirectory, realProjectRoot) === realProjectRoot;
   }
 
-  /** Match automatic discovery when an editor buffer no longer owns a source. */
-  function canDiscoverWorkspaceFile(fsPath: string): boolean {
+  /** Apply the receiving project's source discovery rules. */
+  function canDiscoverWorkspaceFile(fsPath: string, keepOpen = false): boolean {
     if (registerRequest && !workspaceRoot) return false;
     if (compilerPaths) {
       return compilerPaths.has(fsPath) && belongsToModel(fsPath);
@@ -753,8 +753,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return (isTweeFile(fsPath) || isMacroSource(fsPath))
       && (!realProjectRoot || isWithin(fsPath, realProjectRoot))
       && !isExcludedProjectFile(fsPath, realProjectRoot)
-      && canDiscoverProjectPath(fsPath, realProjectRoot ?? dirname(fsPath))
-      && isRegularFile(fsPath)
+      && canDiscoverProjectPath(fsPath, realProjectRoot ?? dirname(fsPath), keepOpen)
+      && (keepOpen || isRegularFile(fsPath))
       && belongsToModel(fsPath);
   }
 
@@ -866,11 +866,10 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
 
   /** Refresh discoverable disk sources and drop deleted, excluded or unreadable files. */
   function refreshDiskDocument(uri: string, fsPath: string, deleted = false): void {
-    if (scanError) return;
-    const discoverable = canDiscoverWorkspaceFile(fsPath);
-    if (syncSharedStory(uri, discoverable && isStorySource(fsPath))) return;
-    if (deleted || !discoverable) unreadableStories.delete(uri);
-    const text = !deleted && discoverable ? readDiskSource(uri, fsPath) : undefined;
+    if (scanError || syncSharedStory(uri, fsPath)) return;
+    const discoverable = !deleted && canDiscoverWorkspaceFile(fsPath);
+    if (!discoverable) unreadableStories.delete(uri);
+    const text = discoverable ? readDiskSource(uri, fsPath) : undefined;
     if (text !== undefined) {
       workspace.documents.update(uri, text);
     } else if (workspace.documents.has(uri)) {
@@ -879,8 +878,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     updateFormatContext();
   }
 
-  function canShareStory(path: string): boolean {
-    return isAbsolute(path) && isStorySource(path) && canDiscoverWorkspaceFile(path);
+  function canShareStory(path: string, keepOpen = false): boolean {
+    return isAbsolute(path) && isStorySource(path) && canDiscoverWorkspaceFile(path, keepOpen);
   }
 
   function hasSharedStorySource(identity: string): boolean {
@@ -893,11 +892,12 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       .some(other => other !== identity && other !== uri && !workspace.isDraft(other));
   }
 
-  function syncSharedStory(identity: string, eligible: boolean): boolean {
+  function syncSharedStory(identity: string, path: string): boolean {
     const editor = editorUris.get(identity);
     const shared = editor === undefined ? undefined : sharedStories.get(editor);
-    const live = eligible ? routing?.liveDocument(identity) : undefined;
-    if (live && isModelDocument(live, identity)) {
+    const live = isStorySource(path) ? routing?.liveDocument(identity) : undefined;
+    // As with a locally opened source, an existing overlay survives disk deletion.
+    if (live && canShareStory(path, shared !== undefined) && isModelDocument(live, identity)) {
       // Index the actual editor URI and version so cross-project edits use its coordinates.
       if (shared?.document !== live || workspace.documents.getVersion(live.uri) !== live.version) {
         sharedStories.set(live.uri, { identity, document: live });
@@ -969,7 +969,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         const identity = editorIdentity(uri);
         if (identity && editorUris.get(identity) === uri) {
           const shared = sharedStories.has(uri);
-          if ((!shared || canShareStory(uriToFsPath(identity)))
+          if ((!shared || canShareStory(uriToFsPath(identity), true))
             && isModelDocument(editorDocument(uri)!, identity)) continue;
           editorUris.delete(identity);
         } else if (canDiscoverWorkspaceFile(path)) continue;
@@ -986,7 +986,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       for (const path of paths) {
         const uri = fsPathToUri(path);
         const editor = editorUris.get(uri);
-        if ((editor !== undefined && !sharedStories.has(editor)) || !canDiscoverWorkspaceFile(path) || syncSharedStory(uri, isStorySource(path))) continue;
+        if ((editor !== undefined && !sharedStories.has(editor)) || !canDiscoverWorkspaceFile(path) || syncSharedStory(uri, path)) continue;
         const text = readDiskSource(uri, path);
         if (text === workspace.documents.getText(uri)) continue;
         if (text === undefined) workspace.documents.close(uri);
