@@ -17,5 +17,5 @@ import type { WorkspaceModel } from './workspace-model.js';
  * the document that reported the problem.
  */
 export function missingStoryVariablesOwner(workspace: WorkspaceModel): string | undefined {
-  return workspace.passages.getDocumentUris().find(u => !workspace.isMacroSource(u));
+  return workspace.passages.getDocumentUris().find(u => !workspace.isDraft(u) && !workspace.isMacroSource(u));
 }

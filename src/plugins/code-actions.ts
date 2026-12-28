@@ -67,6 +67,10 @@ export function computeCodeActions(
   workspace: WorkspaceModel,
   options: CodeActionOptions = {},
 ): CodeAction[] {
+  return workspace.withDocumentScope(uri, model => codeActionsInScope(uri, diagnostics, model, options));
+}
+
+function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], workspace: WorkspaceModel, options: CodeActionOptions): CodeAction[] {
   const actions: CodeAction[] = [];
   const declarations = new Map<'$' | '%', MacroConfigAction | null>();
   const declare = (sigil: '$' | '%', name: string) => {

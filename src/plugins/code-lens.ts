@@ -125,6 +125,7 @@ function createProjectCounts(workspace: WorkspaceModel, generation: number) {
       if (passageCounts) return passageCounts;
       const counts = new Map<string, number>();
       for (const uri of workspace.documents.getUris()) {
+        if (workspace.isDraft(uri)) continue;
         const doc = workspace.markup.get(uri);
         if (doc) for (const { name } of documentPassageRefs(doc)) increment(counts, name);
       }
@@ -155,17 +156,6 @@ function createProjectCounts(workspace: WorkspaceModel, generation: number) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Plugin wrapper (LSP integration)
-// ---------------------------------------------------------------------------
-
-function toLspRange(r: Range): import('vscode-languageserver').Range {
-  return {
-    start: { line: r.start.line, character: r.start.character },
-    end: { line: r.end.line, character: r.end.character },
-  };
-}
-
 export const codeLensPlugin: SpindlePlugin = {
   id: 'code-lens',
   capabilities: {
@@ -174,12 +164,12 @@ export const codeLensPlugin: SpindlePlugin = {
     },
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onCodeLens((params) => {
-      const lenses = computeCodeLenses(params.textDocument.uri, ctx.workspace);
-      return lenses.map(l => ({
-        range: toLspRange(l.range),
+    ctx.connection.onCodeLens(({ textDocument: { uri } }) => {
+      const lenses = ctx.workspace.withDocumentScope(uri, model => computeCodeLenses(uri, model));
+      return lenses.map(({ range, command }) => ({
+        range,
         command: {
-          title: l.command.title,
+          title: command.title,
           // Informational counts: no editor-specific navigation command is registered.
           command: '',
         },

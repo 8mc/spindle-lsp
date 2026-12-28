@@ -39,6 +39,8 @@ export interface WorkspaceModelConfig {
   sourcePaths?: ReadonlyMap<string, string>;
   tagAliases?: TagAliases;
   compilerProject?: CompilerProject;
+  /** Keep each unsaved editor draft separate from the file-backed project. */
+  isolateDrafts?: boolean;
   /** The disk identity of an open editor buffer. */
   diskUri?(uri: string): string;
 }
@@ -107,6 +109,7 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   private readonly workspaceRoot: string | undefined;
+  private readonly isolateDrafts: boolean;
   private readonly sourcePaths: ReadonlyMap<string, string> | undefined;
   private readonly diskUri: (uri: string) => string;
   private readonly compareSources: typeof compareSourceUris;
@@ -140,6 +143,7 @@ export class WorkspaceModel extends EventEmitter {
     super();
     this.documents = new DocumentStore();
     this.sourcePaths = config?.sourcePaths;
+    this.isolateDrafts = config?.isolateDrafts ?? false;
     this.diskUri = config?.diskUri ?? (uri => uri);
     this.compareSources = (left, right) => {
       const a = this.diskUri(left);
@@ -288,25 +292,26 @@ export class WorkspaceModel extends EventEmitter {
     return this.compilerSources?.get(this.diskUri(uri)) === 'story';
   }
 
-  /** Draft buffers can supply passages without supplying project metadata. */
+  /** The authored inputs eligible to supply project metadata. */
   includesStoryData(uri: string): boolean {
-    return !this.compilerSources || this.isCompilerStorySource(uri);
+    return !this.isDraft(uri) && (!this.compilerSources || this.isCompilerStorySource(uri));
   }
 
-  isCompilerDraft(uri: string): boolean {
+  isDraft(uri: string): boolean {
     // Imported markup has an empty URI and belongs to the compiler story.
-    return this.compilerSources !== undefined && uri !== '' && !/^file:/i.test(uri);
+    return (this.isolateDrafts || this.compilerSources !== undefined) && uri !== '' && !/^file:/i.test(uri);
   }
 
-  /** File-backed compiler context and individual untitled buffers have separate edit scopes. */
+  /** The file-backed story and each untitled document have their own scope. */
   sharesStoryScope(uri: string, other: string): boolean {
-    return uri === other || (!this.isCompilerDraft(uri) && !this.isCompilerDraft(other));
+    return uri === other || (!this.isDraft(uri) && !this.isDraft(other));
   }
 
   /** Use the draft's own story and configured macros for document features. */
   withDocumentScope<T>(uri: string, read: (workspace: WorkspaceModel) => T): T {
+    if (!this.isDraft(uri)) return read(this);
     const text = this.documents.getText(uri);
-    if (text === undefined || !this.isCompilerDraft(uri)) return read(this);
+    if (text === undefined) return read(this);
     const draft = new WorkspaceModel({ tagAliases: this.tagAliases });
     try {
       this._macros.copyConfigurationTo(draft._macros);
@@ -414,7 +419,7 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   hasPassageName(name: string): boolean {
-    return this.passages.getPassage(name) !== undefined || this.hasCompilerPassageName(name);
+    return this.passages.getPassages(name).some(passage => !this.isDraft(passage.uri)) || this.hasCompilerPassageName(name);
   }
 
   hasCompilerPassageName(name: string): boolean {
@@ -433,13 +438,13 @@ export class WorkspaceModel extends EventEmitter {
 
   private effectiveStory() {
     if (this.storySources) return this.storySources;
-    const uris = new Set([...this.documents.getUris(), ...this.importedSources.keys()]);
+    const uris = new Set([...this.documents.getUris().filter(uri => !this.isDraft(uri)), ...this.importedSources.keys()]);
     const inputs = [...uris].sort(this.compareSources).map(uri => {
       const script = this.isMacroSource(uri)
         && (!this.compilerSources || this.sourcePaths?.has(uri) || this.compilerSources.get(this.diskUri(uri)) === 'script');
       const imported = this.importedSources.get(uri);
       return {
-        authored: this.isCompilerDraft(uri) ? [] : this.passages.getPassagesInDocument(uri)
+        authored: this.passages.getPassagesInDocument(uri)
           .filter(passage => passage.name !== 'StoryData' || this.includesStoryData(uri)),
         scriptUri: script ? uri : undefined,
         imported: imported && { uri, passages: imported },
@@ -654,7 +659,7 @@ export class WorkspaceModel extends EventEmitter {
       this.widgets.recordInvocations(doc.uri, passages);
     }
     for (const uri of this.documents.getUris()) {
-      if (this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] }, true);
+      if (!this.isDraft(uri) && this.isMacroSource(uri)) this.variables.scanDocument(uri, this.documents.getText(uri)!, { passages: [] }, true);
     }
     const storyMarkup = this.getEffectiveStoryMarkup(effectPassages);
     this.widgets.recordImportedInvocations(storyMarkup.filter(passage => !passage.doc.uri));
@@ -695,7 +700,7 @@ export class WorkspaceModel extends EventEmitter {
   /** The story documents' markup; JavaScript/TypeScript sources hold no passages. */
   private readDocuments() {
     return this.documents.getUris().flatMap(uri => {
-      const markup = this.isMacroSource(uri) ? undefined : this.markup.get(uri);
+      const markup = this.isDraft(uri) || this.isMacroSource(uri) ? undefined : this.markup.get(uri);
       return markup ? [markup] : [];
     });
   }

@@ -19,7 +19,7 @@ import {
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CodeAction, CodeLens, CompletionItem, DidChangeWatchedFilesRegistrationOptions, DocumentLink, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
+import type { CodeAction, CodeLens, CompletionItem, DidChangeWatchedFilesRegistrationOptions, DocumentLink, DocumentSymbol, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { TWEE_SOURCE_GLOB } from '../../src/core/workspace/compiler-project.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
@@ -913,11 +913,14 @@ describe('Integration: LSP server over stdio', () => {
     expect(codesOf(diagnostics)).toEqual(['SP300']);
   });
 
-  it('offers a large batch of link fixes and executes a selected deferred fix (#321)', async () => {
+  it.each([false, true])('executes a deferred link fix in its story scope (draft=%s, #321, #630)', async draft => {
     const source = ':: StoryVariables\n:: Target\n{print 1}\n:: Start\n' + '[[Targte]]'.repeat(800);
-    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': source });
+    const dir = makeTempWorkspace(draft ? {
+      'twee-ts.config.json': '{"sources":["story.tw"]}',
+      'story.tw': ':: StoryData\n{"format":"SugarCube"}\n:: Start\n',
+    } : { 'package.json': '{}', 'story.tw': source });
     const session = await startLsp(dir, {}, { workspace: { applyEdit: true, workspaceEdit: { documentChanges: true } } });
-    const uri = uriFor(dir, 'story.tw');
+    const uri = draft ? 'untitled:Draft' : uriFor(dir, 'story.tw');
     await didOpen(session, uri, source);
     const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP300'));
     const actionsRequest = session.conn.sendRequest('textDocument/codeAction', {
@@ -1453,6 +1456,99 @@ describe('Integration: LSP server over stdio', () => {
     }
   });
 
+  it('offers declaration and passage quick fixes in the diagnostic document’s story (#630)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw"]}',
+      'story.tw': ':: StoryVariables\n$project = 1\n:: Start\n:: Hall\n',
+    });
+    const session = await startLsp(dir);
+    const uri = 'untitled:Draft';
+    const text = ':: StoryVariables\n$local = 1\n:: Start\n{print $missing}\n[[Hall]]\n';
+    await didOpen(session, uri, text);
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP200'));
+    const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+    });
+    const fixes = ["Declare '$missing' in StoryVariables", "Create passage 'Hall'"].map(title =>
+      actions.find(action => action.title === title)?.edit?.changes);
+    for (const fix of fixes) expect(Object.keys(fix ?? {})).toEqual([uri]);
+    const applied = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, text), fixes.flatMap(fix => fix![uri]));
+    const mark = session.publishes.length;
+    await didChangeFull(session, uri, 2, applied);
+    expect(await session.waitForDiagnostics(uri, () => true, mark)).toEqual([]);
+  });
+
+  it.each([
+    ['Spindle', 'SugarCube', true], ['SugarCube', 'Spindle', true], ['Spindle', 'SugarCube', false],
+  ])('routes requests for a %s story and a %s draft by document format (compiler sources=%s, #631, #634)',
+    async (projectFormat, draftFormat, compilerSources) => {
+      const story = (format: string) => `:: StoryData\n{"format":"${format}"}\n:: Start\n[[Hall]]\n:: Hall\n`;
+      const files: Record<string, string> = { 'package.json': '{}', 'story.tw': story(projectFormat) };
+      if (compilerSources) files['twee-ts.config.json'] = '{"sources":["story.tw"]}';
+      const dir = makeTempWorkspace(files);
+      const session = await startLsp(dir);
+      const draft = 'untitled:Draft';
+      await didOpen(session, draft, story(draftFormat));
+      for (const [uri, format] of [[uriFor(dir, 'story.tw'), projectFormat], [draft, draftFormat]]) {
+        const params = { textDocument: { uri }, position: { line: 3, character: 3 } };
+        const [definition, references, edit, links] = await Promise.all([
+          session.conn.sendRequest('textDocument/definition', params),
+          session.conn.sendRequest('textDocument/references', { ...params, context: { includeDeclaration: true } }),
+          session.conn.sendRequest<WorkspaceEdit | null>('textDocument/rename', { ...params, newName: 'Atrium' }),
+          session.conn.sendRequest<DocumentLink[] | null>('textDocument/documentLink', { textDocument: { uri } }),
+        ]);
+        if (format === 'Spindle') {
+          expect(definition).toMatchObject({ uri });
+          expect(references).toEqual([expect.objectContaining({ uri }), expect.objectContaining({ uri })]);
+          expect(Object.keys(edit?.changes ?? {})).toEqual([uri]);
+          expect(links?.map(link => link.target)).toEqual([`${uri}#L5`]);
+        } else {
+          expect([definition, references, edit, links]).toEqual([null, null, null, null]);
+        }
+      }
+    });
+
+  it('uses each story’s declarations and reference counts for document features (#632)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw"]}',
+      'story.tw': ':: StoryVariables\n$value = { projectField: 1 }\n:: Start\n[[Hall]] [[Hall]]\n:: Hall\n',
+    });
+    const session = await startLsp(dir);
+    const uri = 'untitled:Draft';
+    const textDocument = { uri };
+    await didOpen(session, uri, ':: StoryVariables\n$value = { draftField: 1 }\n:: Start\n{print $value.draftField} [[Hall]]\n:: Hall\n');
+    const [symbols, hover, hints, draftLenses, projectLenses] = await Promise.all([
+      session.conn.sendRequest<DocumentSymbol[]>('textDocument/documentSymbol', { textDocument }),
+      session.conn.sendRequest<Hover>('textDocument/hover', { textDocument, position: { line: 3, character: 10 } }),
+      session.conn.sendRequest<InlayHint[]>('textDocument/inlayHint', {
+        textDocument, range: { start: { line: 0, character: 0 }, end: { line: 5, character: 0 } },
+      }),
+      session.conn.sendRequest<CodeLens[]>('textDocument/codeLens', { textDocument }),
+      session.conn.sendRequest<CodeLens[]>('textDocument/codeLens', { textDocument: { uri: uriFor(dir, 'story.tw') } }),
+    ]);
+    expect(symbols[0].children?.map(symbol => symbol.name)).toEqual(['$value']);
+    expect(hover.contents).toMatchObject({ value: expect.stringContaining('Fields: `draftField`') });
+    expect(hints.map(hint => hint.label)).toEqual([': object']);
+    expect(draftLenses.find(lens => lens.range.start.line === 4)?.command?.title).toBe('1 reference');
+    expect(projectLenses.find(lens => lens.range.start.line === 4)?.command?.title).toBe('2 references');
+  });
+
+  it('validates the compiler’s entry passage independently of a same-named draft passage (#633)', async () => {
+    const story = ':: Lobby\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw"],"startPassage":"Lobby"}',
+      'story.tw': story,
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await session.waitForDiagnostics(uri, lacksCode('SP004'));
+    const mark = session.publishes.length;
+    await didOpen(session, 'untitled:Draft', ':: Lobby [Twine.private]\n');
+    expect(await session.waitForDiagnostics(uri, () => true, mark)).toEqual([]);
+    await didOpen(session, uri, ':: Lobby [Twine.private]\n');
+    await session.waitForDiagnostics(uri, hasCode('SP004'), mark);
+  });
+
   it('isolates rename, diagnostics and formatting between rootless untitled drafts (#617)', async () => {
     const session = await startLsp(null);
     const first = 'untitled:First';
@@ -1711,6 +1807,25 @@ describe('Integration: LSP server over stdio', () => {
       textDocument: { uri: uriFor(first, 'story.tw') }, position: { line: 0, character: 4 }, newName: 'New Hall',
     })).rejects.toThrow('another active compiler project');
   });
+
+  it.each([true, false])('refuses variable and widget renames that edit a shared source (shared declarations=%s, #629)',
+    async sharedDeclarations => {
+      const declarations = ':: StoryVariables\n$coins = 3\n:: StoryInit\n{widget "card"}Card{/widget}\n';
+      const calls = '{print $coins}\n{card}\n';
+      const shared = makeTempWorkspace({ 'shared.tw': sharedDeclarations ? declarations : ':: Shared\n' + calls });
+      const config = JSON.stringify({ sources: ['story.tw', join(shared, 'shared.tw')] });
+      const story = (sharedDeclarations ? '' : declarations) + ':: Start\n' + calls;
+      const first = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+      const second = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+      const session = await startLsp(null);
+      for (const dir of [first, second]) await didOpen(session, uriFor(dir, 'story.tw'), story);
+      const textDocument = { uri: uriFor(first, 'story.tw') };
+      const line = sharedDeclarations ? 1 : 5;
+      for (const [position, newName] of [[{ line, character: 10 }, 'tokens'], [{ line: line + 1, character: 3 }, 'tile']] as const) {
+        await expect(session.conn.sendRequest('textDocument/rename', { textDocument, position, newName }))
+          .rejects.toThrow('another active compiler project');
+      }
+    });
 
   it('retires an empty rootless project after its last marker is removed (#613)', async () => {
     const dir = makeTempWorkspace({ 'package.json': '{}', 'unopened.tw': ':: Unopened\n{unknownmacro}\n' });

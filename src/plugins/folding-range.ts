@@ -61,8 +61,8 @@ export const foldingRangePlugin: SpindlePlugin = {
     foldingRangeProvider: true,
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onFoldingRanges((params) => {
-      const ranges = computeFoldingRanges(params.textDocument.uri, ctx.workspace);
+    ctx.connection.onFoldingRanges(({ textDocument: { uri } }) => {
+      const ranges = ctx.workspace.withDocumentScope(uri, model => computeFoldingRanges(uri, model));
       return ranges.map(r => ({
         startLine: r.startLine,
         endLine: r.endLine,

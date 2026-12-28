@@ -262,7 +262,7 @@ function storyReport(workspace: WorkspaceModel): StoryReport {
   if (kept?.generation === generation) return kept.report;
   const documents: DocumentMarkup[] = [];
   for (const uri of workspace.passages.getDocumentUris()) {
-    if (workspace.isMacroSource(uri)) continue;
+    if (workspace.isDraft(uri) || workspace.isMacroSource(uri)) continue;
     const doc = workspace.markup.get(uri);
     if (doc) documents.push(doc);
   }
@@ -345,7 +345,7 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     destinations,
     getPassageNames,
     diagnosticOwner: missingStoryVariablesOwner(workspace)
-      ?? workspace.documents.getUris().find(uri => !workspace.isMacroSource(uri)),
+      ?? workspace.documents.getUris().find(uri => !workspace.isDraft(uri) && !workspace.isMacroSource(uri)),
     metadata: storyDataDiagnostics(documents, workspace),
     passages: validationPassages,
     macros,

@@ -236,12 +236,8 @@ export const signaturePlugin: SpindlePlugin = {
     },
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onSignatureHelp((params): SignatureHelp | null => {
-      const result = getSignatureHelp(
-        params.textDocument.uri,
-        { line: params.position.line, character: params.position.character },
-        ctx.workspace,
-      );
+    ctx.connection.onSignatureHelp(({ textDocument: { uri }, position }): SignatureHelp | null => {
+      const result = ctx.workspace.withDocumentScope(uri, model => getSignatureHelp(uri, position, model));
       if (!result) return null;
 
       const signatures: SignatureInformation[] = result.signatures.map(sig => ({

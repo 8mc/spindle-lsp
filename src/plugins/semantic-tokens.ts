@@ -195,8 +195,8 @@ export const semanticTokensPlugin: SpindlePlugin = {
     },
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.languages.semanticTokens.on((params) => {
-      const data = computeSemanticTokens(params.textDocument.uri, ctx.workspace);
+    ctx.connection.languages.semanticTokens.on(({ textDocument: { uri } }) => {
+      const data = ctx.workspace.withDocumentScope(uri, model => computeSemanticTokens(uri, model));
       return { data };
     });
   },

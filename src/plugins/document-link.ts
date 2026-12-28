@@ -24,12 +24,16 @@ export interface DocumentLinkItem {
  * Links to unknown passages get `target: undefined`.
  */
 export function computeDocumentLinks(uri: string, workspace: WorkspaceModel): DocumentLinkItem[] {
+  return workspace.withDocumentScope(uri, model => documentLinksInScope(uri, model));
+}
+
+function documentLinksInScope(uri: string, workspace: WorkspaceModel): DocumentLinkItem[] {
   const doc = workspace.markup.get(uri);
   if (!doc) return [];
 
   const links: DocumentLinkItem[] = [];
-  const targets = workspace.withDocumentScope(uri, model => new Map(model.getEffectiveAuthoredPassages()
-    .filter(isRuntimePassage).map(passage => [passage.name, passage])));
+  const targets = new Map(workspace.getEffectiveAuthoredPassages()
+    .filter(isRuntimePassage).map(passage => [passage.name, passage]));
   // Passages Spindle does not tokenize as markup (script, stylesheet,
   // StoryData, ...) hold code or data, not links: they have no references
   for (const ref of documentPassageRefs(doc)) {
@@ -43,17 +47,6 @@ export function computeDocumentLinks(uri: string, workspace: WorkspaceModel): Do
   return links;
 }
 
-// ---------------------------------------------------------------------------
-// Plugin wrapper (LSP integration)
-// ---------------------------------------------------------------------------
-
-function toLspRange(r: Range): import('vscode-languageserver').Range {
-  return {
-    start: { line: r.start.line, character: r.start.character },
-    end: { line: r.end.line, character: r.end.character },
-  };
-}
-
 export const documentLinkPlugin: SpindlePlugin = {
   id: 'document-link',
   capabilities: {
@@ -62,12 +55,6 @@ export const documentLinkPlugin: SpindlePlugin = {
     },
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onDocumentLinks((params) => {
-      const links = computeDocumentLinks(params.textDocument.uri, ctx.workspace);
-      return links.map(l => ({
-        range: toLspRange(l.range),
-        target: l.target,
-      }));
-    });
+    ctx.connection.onDocumentLinks(({ textDocument: { uri } }) => computeDocumentLinks(uri, ctx.workspace));
   },
 };

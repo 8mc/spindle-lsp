@@ -133,8 +133,8 @@ export const documentSymbolPlugin: SpindlePlugin = {
     documentSymbolProvider: true,
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onDocumentSymbol((params) => {
-      const symbols = computeDocumentSymbols(params.textDocument.uri, ctx.workspace);
+    ctx.connection.onDocumentSymbol(({ textDocument: { uri } }) => {
+      const symbols = ctx.workspace.withDocumentScope(uri, model => computeDocumentSymbols(uri, model));
       return symbols.map(toLspDocumentSymbol);
     });
   },

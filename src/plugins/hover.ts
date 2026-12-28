@@ -1,4 +1,4 @@
-import type { Hover, Range as LspRange } from 'vscode-languageserver';
+import type { Hover } from 'vscode-languageserver';
 import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
@@ -107,34 +107,18 @@ function buildWidgetHover(widget: import('../core/types.js').WidgetDef, range: R
   };
 }
 
-// ---------------------------------------------------------------------------
-// Plugin wrapper (LSP integration)
-// ---------------------------------------------------------------------------
-
-function toLspRange(r: Range): LspRange {
-  return {
-    start: { line: r.start.line, character: r.start.character },
-    end: { line: r.end.line, character: r.end.character },
-  };
-}
-
 export const hoverPlugin: SpindlePlugin = {
   id: 'hover',
   capabilities: {
     hoverProvider: true,
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onHover((params): Hover | null => {
-      const result = getHoverInfo(
-        params.textDocument.uri,
-        { line: params.position.line, character: params.position.character },
-        ctx.workspace,
-      );
-      if (!result) return null;
-      return {
+    ctx.connection.onHover(({ textDocument: { uri }, position }) => ctx.workspace.withDocumentScope(uri, model => {
+      const result = getHoverInfo(uri, position, model);
+      return result && {
         contents: { kind: 'markdown', value: result.contents },
-        range: toLspRange(result.range),
-      };
-    });
+        range: result.range,
+      } satisfies Hover;
+    }));
   },
 };
