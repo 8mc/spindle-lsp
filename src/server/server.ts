@@ -147,6 +147,7 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
   const projects = new Map<string | undefined, ProjectHandlers>();
   const registeredMethods = new Set<string>();
   const projectDiagnostics = new Map<string, Map<Project, Diagnostic[]>>();
+  const openingDocuments = new Map<string, Promise<void>>();
   let membershipRefresh: Promise<void> | undefined;
 
   function publishDiagnostics(uri: string) {
@@ -186,15 +187,21 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
       registeredMethods.add(method);
       register(async (...args) => {
         const uri = requestDocumentUri(method, args[0]);
-        const waitForRename = method === 'onRenameRequest';
-        const trackBuffer = EDIT_REQUESTS.has(method) && (waitForRename || membershipRefresh !== undefined);
+        const waitForProjects = method === 'onRenameRequest' || method === 'onCodeAction' || method === 'onExecuteCommand';
+        const trackBuffer = EDIT_REQUESTS.has(method) && (waitForProjects || membershipRefresh !== undefined
+          || (uri !== undefined && openingDocuments.has(uri)));
         const editor = () => uri !== undefined
           ? openProjects.get(uri)?.project.ownedDocument(uri) ?? liveDocument(sourceIdentity(uri))
           : undefined;
         const before = trackBuffer ? editor() : undefined;
         const version = before?.version;
         const text = before?.getText();
-        if (waitForRename) await Promise.all([...projects.values()].map(entry => entry.project.ready));
+        if (waitForProjects) await Promise.all([...projects.values()].map(entry => entry.project.ready));
+        if (uri !== undefined) {
+          let opening: Promise<void> | undefined;
+          while ((opening = openingDocuments.get(uri))) await opening;
+        }
+        if (method === 'onWorkspaceSymbol') await Promise.all(openingDocuments.values());
         while (membershipRefresh) await membershipRefresh;
         if (trackBuffer) {
           const current = editor();
@@ -252,24 +259,29 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
     refreshSource(uri);
   }
 
+  async function reconcileDocument(uri: string, previous: ProjectHandlers, isCurrent: () => boolean) {
+    const path = uriToFsPath(sourceIdentity(uri));
+    if (!isAbsolute(path) || previous.project.isCompilerMember(path)) return;
+    const document = previous.project.ownedDocument(uri);
+    if (!document) return;
+    const compiler = [...projects.values()].find(entry => entry.project.isCompilerMember(path));
+    if (compiler) {
+      moveDocument(uri, previous, compiler, document);
+    } else if (!previous.project.acceptsDocument(document)) {
+      const local = diskProject(path);
+      await local.project.ready;
+      if (!isCurrent() || openProjects.get(uri) !== previous) return;
+      const live = previous.project.ownedDocument(uri);
+      if (!live) return;
+      const next = local.project.acceptsDocument(live) ? local : getProject(uri, undefined);
+      moveDocument(uri, previous, next, live);
+    }
+  }
+
   async function reconcileCompilerMembership(isCurrent: () => boolean) {
     for (const [uri, previous] of openProjects) {
-      const path = uriToFsPath(sourceIdentity(uri));
-      if (!isAbsolute(path) || previous.project.isCompilerMember(path)) continue;
-      const document = previous.project.ownedDocument(uri);
-      if (!document) continue;
-      const compiler = [...projects.values()].find(entry => entry.project.isCompilerMember(path));
-      if (compiler) {
-        moveDocument(uri, previous, compiler, document);
-      } else if (!previous.project.acceptsDocument(document)) {
-        const local = diskProject(path);
-        await local.project.ready;
-        if (!isCurrent()) return;
-        const live = openProjects.get(uri) === previous && previous.project.ownedDocument(uri);
-        if (!live) continue;
-        const next = local.project.acceptsDocument(live) ? local : getProject(uri, undefined);
-        moveDocument(uri, previous, next, live);
-      }
+      if (!isCurrent()) return;
+      await reconcileDocument(uri, previous, isCurrent);
     }
   }
 
@@ -277,11 +289,22 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
     drafts: getProject(undefined, undefined).project,
     projects: () => [...projects.values()].map(entry => entry.project),
     open(params: DidOpenTextDocumentParams) {
-      const { uri } = params.textDocument;
+      const { uri, languageId } = params.textDocument;
       const entry = forUri(uri);
       openProjects.set(uri, entry);
       entry.project.open(params);
       refreshSource(uri);
+      if (entry.root !== undefined && (isTweeFile(uriToFsPath(uri)) || isTweeLanguage(languageId))) {
+        // Compiler selection may still be loading when the editor opens the file.
+        const isCurrent = () => openingDocuments.get(uri) === opening;
+        const opening: Promise<void> = entry.project.ready.then(() => {
+          if (!isCurrent() || openProjects.get(uri) !== entry) return;
+          const document = entry.project.ownedDocument(uri);
+          if (document && !entry.project.acceptsDocument(document)) return reconcileDocument(uri, entry, isCurrent);
+        })
+          .finally(() => { if (isCurrent()) openingDocuments.delete(uri); });
+        openingDocuments.set(uri, opening);
+      }
     },
     change(params: DidChangeTextDocumentParams) {
       const { uri } = params.textDocument;
@@ -291,6 +314,7 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
     close(params: DidCloseTextDocumentParams) {
       const { uri } = params.textDocument;
       const project = openProjects.get(uri);
+      openingDocuments.delete(uri);
       openProjects.delete(uri);
       project?.project.close(params);
       refreshSource(uri);
@@ -845,7 +869,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     try {
       if (!story) {
         const compilerScript = compilerPaths?.get(fsPath) === 'script';
-        return (compilerScript ? routing?.liveDocument(uri)?.getText() : undefined) ?? readRegularFile(fsPath, undefined, compilerScript);
+        return routing?.liveDocument(uri)?.getText() ?? readRegularFile(fsPath, undefined, compilerScript);
       }
       const text = readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject));
       // A skipped source can still contain references the compiler will load.
@@ -915,7 +939,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
 
   function refreshOpenSource(uri: string, path: string): void {
     const editor = editorUris.get(uri);
-    if (editor === undefined ? compilerPaths?.has(path) || canShareStory(path) : sharedStories.has(editor)) {
+    if (editor === undefined ? compilerPaths?.has(path) || canDiscoverWorkspaceFile(path) : sharedStories.has(editor)) {
       refreshDiskDocument(uri, path);
     }
   }
