@@ -53,6 +53,14 @@ const GATED_LANGUAGE_FEATURES: Record<string, readonly string[]> = {
 };
 
 export type Handler = (...args: unknown[]) => unknown;
+type RequestParams = { textDocument?: { uri: string }; position?: Position; arguments?: unknown[] };
+
+export function requestDocumentUri(method: string, request: unknown): string | undefined {
+  const params = request as RequestParams | undefined;
+  const uri = method === 'onExecuteCommand' ? params?.arguments?.[0] : params?.textDocument?.uri;
+  return typeof uri === 'string' ? uri : undefined;
+}
+
 export type RegisterRequest = (method: string, handler: Handler, register: (handler: Handler) => unknown) => unknown;
 type RequestUri = (uri: string, method: string, position?: Position) => string | undefined;
 type RequestEnabled = (method: string, uri?: string) => boolean | Promise<boolean>;
@@ -86,9 +94,9 @@ function gateRegistrations<T extends object>(
       if (methods.includes(prop) && typeof value === 'function') {
         return (handler: Handler, ...rest: unknown[]) => {
           const wrapped = (...args: unknown[]) => {
-            const params = args[0] as { textDocument?: { uri: string }; position?: Position } | undefined;
+            const params = args[0] as RequestParams | undefined;
             const snapshot = params?.textDocument && captureRequest?.(prop, params.textDocument.uri, params.position);
-            const allowed = enabled(prop, params?.textDocument?.uri);
+            const allowed = enabled(prop, requestDocumentUri(prop, params));
             const answer = (yes: boolean) => {
               if (!yes || (snapshot && !snapshot.isCurrent())) return null;
               if (params?.textDocument && requestUri) {

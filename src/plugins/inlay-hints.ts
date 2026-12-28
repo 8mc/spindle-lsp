@@ -121,12 +121,13 @@ export const inlayHintsPlugin: SpindlePlugin = {
   },
   initialize(ctx: PluginContext) {
     ctx.connection.languages.inlayHint.on((params) => {
+      const { uri } = params.textDocument;
       const range: Range = {
         start: { line: params.range.start.line, character: params.range.start.character },
         end: { line: params.range.end.line, character: params.range.end.character },
       };
 
-      const hints = computeInlayHints(params.textDocument.uri, range, ctx.workspace);
+      const hints = ctx.workspace.withDocumentScope(uri, model => computeInlayHints(uri, range, model));
 
       return hints.map(h => ({
         position: { line: h.position.line, character: h.position.character },

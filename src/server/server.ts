@@ -21,7 +21,7 @@ import { canonicalSourceUri, physicalSourcePath } from '../core/workspace/source
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { loadPlugins } from '../core/plugin/plugin-loader.js';
 import { buildCapabilities } from './capabilities.js';
-import { gateConnection, type Handler, type RegisterRequest } from './story-format-gate.js';
+import { gateConnection, requestDocumentUri, type Handler, type RegisterRequest } from './story-format-gate.js';
 import { allPlugins } from '../plugins/index.js';
 import type { PluginContext, SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
@@ -185,11 +185,10 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
       if (registeredMethods.has(method)) return;
       registeredMethods.add(method);
       register(async (...args) => {
-        const request = args[0] as { textDocument?: { uri: string }; arguments?: unknown[] };
-        const uri = method === 'onExecuteCommand' ? request.arguments?.[0] : request.textDocument?.uri;
+        const uri = requestDocumentUri(method, args[0]);
         const waitForRename = method === 'onRenameRequest';
         const trackBuffer = EDIT_REQUESTS.has(method) && (waitForRename || membershipRefresh !== undefined);
-        const editor = () => typeof uri === 'string'
+        const editor = () => uri !== undefined
           ? openProjects.get(uri)?.project.ownedDocument(uri) ?? liveDocument(sourceIdentity(uri))
           : undefined;
         const before = trackBuffer ? editor() : undefined;
@@ -207,7 +206,7 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
           return results.some(Array.isArray) ? distinct(symbols, symbol =>
             JSON.stringify([symbol.name, symbol.kind, symbol.location.uri, symbol.location.range])) : null;
         }
-        if (typeof uri !== 'string') return null;
+        if (uri === undefined) return null;
         const selected = openProjects.get(uri) ?? (isAbsolute(uriToFsPath(uri)) ? forUri(uri) : undefined);
         return selected?.handlers.get(method)?.(...args) ?? null;
       });
@@ -409,6 +408,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   // Create workspace model
   workspace = new WorkspaceModel({
     workspaceRoot: realWorkspaceRoot,
+    isolateDrafts: realWorkspaceRoot !== undefined,
     diskUri: uri => {
       const identity = editorIdentity(uri);
       return identity && editorUris.get(identity) === uri ? identity : uri;
@@ -432,15 +432,14 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   // StoryData enables Spindle semantics. Foreign projects answer null
   // (diagnostics are emptied in computeDiagnostics).
   const model = workspace;
-  const usesDraftFormat = (method: string, uri?: string) =>
-    uri !== undefined && (FORMAT_REQUESTS.has(method) || method === 'onCompletion') && model.isCompilerDraft(uri);
   const canRunRequest = (method: string, uri?: string) => {
-    if (scanError || !model.initialized || (!usesDraftFormat(method, uri) && !model.isSpindleProject())) return false;
+    if (scanError || !model.initialized) return false;
     if (EDIT_REQUESTS.has(method)) {
       if (rescanPending) return false;
-      if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method)) return false;
+      if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method) && (uri === undefined || !model.isDraft(uri))) return false;
     }
-    return true;
+    if (method === 'onWorkspaceSymbol') return true; // Search checks each story's format.
+    return uri === undefined ? model.isSpindleProject() : model.isSpindleDocument(uri);
   };
   const captureEditor = (uri: string) => {
     const document = editorDocument(uri);
@@ -450,7 +449,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   const pluginConnection = gateConnection(connection, async (method, uri) => {
     await initialScan;
     if (!canRunRequest(method, uri)) return false;
-    if (!usesDraftFormat(method, uri)) await model.refreshMediaDestinations();
+    if (method === 'onWorkspaceSymbol' || (uri !== undefined && model.isDraft(uri))) return true;
+    await model.refreshMediaDestinations();
     return canRunRequest(method, uri);
   }, resolveRequestUri, (method, requestedUri, position) => {
     if (!FORMAT_REQUESTS.has(method) && !RENAME_REQUESTS.has(method)) return;
@@ -499,7 +499,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   if (refreshMarkup.length || refreshLenses) {
     let previouslyEnabled: boolean | undefined;
     workspace.on('modelReady', () => {
-      const enabled = !scanError && workspace.isSpindleProject();
+      const enabled = !scanError && (workspace.isSpindleProject() || workspace.documents.getUris().some(uri => workspace.isDraft(uri)));
       // Cached results can change after edits anywhere in the model. On the
       // initial scan, clear markup if the default Spindle features switched off.
       const requests = (previouslyEnabled === undefined ? !enabled : enabled || previouslyEnabled)
