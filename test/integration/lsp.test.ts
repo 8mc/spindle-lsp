@@ -1655,6 +1655,50 @@ describe('Integration: LSP server over stdio', () => {
     }
   });
 
+  it.each([false, true])('limits completion and signature help to Twee buffers (compiler sources=%s, #660)', async compiler => {
+    const prelude = '{if true}yes{/if}\n{i\n';
+    const story = `${prelude}:: Start\n`;
+    const script = 'const sample = `{if true`\nconst prefix = `{i`';
+    const html = '<span title="{if true">A</span>\n<span title="{i">B</span>\n'
+      + '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+      + '<tw-passagedata pid="1" name="Library">Books</tw-passagedata></tw-storydata>';
+    const dir = makeTempWorkspace({
+      'story.tw': story, 'macros.js': script, 'import.html': html,
+      ...(compiler ? { 'twee-ts.config.json': '{"sources":["story.tw","macros.js","import.html"]}' } : {}),
+    });
+    const session = await startLsp(dir);
+    const storyUri = uriFor(dir, 'story.tw');
+    const scriptUri = uriFor(dir, 'macros.js');
+    const draft = 'untitled:Draft';
+    await didOpen(session, storyUri, story);
+    await session.waitForDiagnostics(storyUri, () => true);
+    await didOpen(session, scriptUri, script, 'javascript');
+    await didOpen(session, draft, prelude);
+
+    const help = (uri: string, text: string) => {
+      const [signatureLine, completionLine] = text.split('\n');
+      return Promise.all([
+        session.conn.sendRequest('textDocument/signatureHelp', {
+          textDocument: { uri }, position: { line: 0, character: signatureLine.indexOf('{if true') + '{if true'.length },
+        }),
+        session.conn.sendRequest<CompletionItem[]>('textDocument/completion', {
+          textDocument: { uri }, position: { line: 1, character: completionLine.indexOf('{i') + '{i'.length },
+        }),
+      ]);
+    };
+    expect(await help(scriptUri, script)).toEqual([null, []]);
+    if (compiler) {
+      const imported = uriFor(dir, 'import.html');
+      await didOpen(session, imported, html, 'html');
+      expect(await help(imported, html)).toEqual([null, []]);
+    }
+    for (const uri of [storyUri, draft]) {
+      const [signature, items] = await help(uri, prelude);
+      expect(signature).toMatchObject({ signatures: [expect.objectContaining({ label: expect.stringContaining('{if ') })] });
+      expect(items.map(item => item.label)).toContain('if');
+    }
+  });
+
   it('uses compiler-selected UTF-16 JavaScript on disk and prefers the editor buffer (#610)', async () => {
     const story = ':: StoryVariables\n:: Start\n{hello}\n';
     const macro = 'Story.defineMacro({name:"hello",render(){return "Hello";}});';

@@ -1,5 +1,5 @@
 import { splitLines } from '../core/text.js';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import type { TextEdit } from 'vscode-languageserver';
 import type { Range } from '../core/types.js';
@@ -9,7 +9,6 @@ import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { resolvePassageTags, type TagAliases } from '../core/workspace/compiler-project.js';
 import type { BatchProject } from '../core/workspace/file-inputs.js';
-import { isTweeFile, isTweeLanguage } from '../core/workspace/macro-sources.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
 import { macroTokens } from '../core/markup/tokens.js';
@@ -298,14 +297,6 @@ async function documentEdits(doc: TextDocument, options?: FormatOptions): Promis
   }];
 }
 
-function isStoryDocument(uri: string, languageId: string | undefined): boolean {
-  let source = uri;
-  if (uri.startsWith('file:')) {
-    try { source = fileURLToPath(uri); } catch { return false; }
-  }
-  return isTweeFile(source) || isTweeLanguage(languageId);
-}
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -339,8 +330,7 @@ export const formatPlugin: SpindlePlugin = {
       if (text === undefined) return [];
       return ctx.workspace.withDocumentScope(uri, workspace => {
         if (!workspace.isSpindleProject()) return null;
-        if (workspace.isMacroSource(uri) || workspace.isCompilerHtmlSource(uri) || workspace.isLegacyFormatSource(uri)) return [];
-        if (!workspace.isCompilerStorySource(uri) && !isStoryDocument(uri, languageId)) return [];
+        if (!workspace.isStoryDocument(uri, languageId) || workspace.isLegacyFormatSource(uri)) return [];
         const doc = TextDocument.create(uri, 'twee', 0, text);
         const options: FormatOptions = {
           isBlock: snapshotIsBlock(workspace),

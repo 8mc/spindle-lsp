@@ -54,12 +54,13 @@ export interface HeadBeingTyped {
 }
 
 /** The passage that contains `position`, and the offset of `position` in its `content`. */
-export function markupAt(workspace: WorkspaceModel, uri: string, position: Position): MarkupCursor | undefined {
+export function markupAt(workspace: WorkspaceModel, uri: string, position: Position, languageId?: string): MarkupCursor | undefined {
   const doc = workspace.markup.get(uri);
   if (!doc || position.line >= doc.lineStarts.length) return undefined;
   let passage = doc.passageAt(position);
   // Text before the first header belongs to no passage; a user typing a new file still gets help there
   if (!passage) {
+    if (!workspace.isStoryDocument(uri, languageId)) return undefined;
     const first = doc.passages[0];
     const end = first ? doc.lineStarts[first.passage.range.start.line] : doc.text.length;
     passage = new PassageMarkup(doc, preludePassage(uri), 0, end);

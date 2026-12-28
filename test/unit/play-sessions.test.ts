@@ -231,21 +231,40 @@ describe('PlaySessions', () => {
     expect(() => sessions.get(r.session)).toThrow('unknown or expired session');
   });
 
-  it('closes a session whose start finished after closeAll and rejects', async () => {
-    const { sessions, stubs, openPlaySession } = makeSessions();
-    let release!: () => void;
-    const gate = new Promise<void>(r => (release = r));
-    const open = openPlaySession.getMockImplementation()!;
-    openPlaySession.mockImplementationOnce(async (...args: []) => {
-      await gate;
-      return open(...args);
+  it('does not boot a story whose compilation finished after closeAll (#661)', async () => {
+    const { sessions, resolveStoryHtml, openPlaySession } = makeSessions();
+    const compiling = Promise.withResolvers<void>();
+    const compiled = Promise.withResolvers<{ html: string; notes: string[] }>();
+    resolveStoryHtml.mockImplementationOnce(() => {
+      compiling.resolve();
+      return compiled.promise;
     });
-    const pending = sessions.start('s');
-    const settled = expect(pending).rejects.toThrow('play sessions are shutting down');
+    const settled = expect(sessions.start('s')).rejects.toThrow('play sessions are shutting down');
+    await compiling.promise;
     await sessions.closeAll();
-    release();
+    compiled.resolve({ html: 'x', notes: [] });
+    await settled;
+    expect(openPlaySession).not.toHaveBeenCalled();
+    expect(sessions.size).toBe(0);
+  });
+
+  it('closes a session whose open finished after closeAll without observing it (#661)', async () => {
+    const { sessions, stubs, openPlaySession } = makeSessions();
+    const opening = Promise.withResolvers<void>();
+    const opened = Promise.withResolvers<void>();
+    const open = openPlaySession.getMockImplementation()!;
+    openPlaySession.mockImplementationOnce(async () => {
+      opening.resolve();
+      await opened.promise;
+      return open();
+    });
+    const settled = expect(sessions.start('s')).rejects.toThrow('play sessions are shutting down');
+    await opening.promise;
+    await sessions.closeAll();
+    opened.resolve();
     await settled;
     expect(stubs[0]!.close).toHaveBeenCalled();
+    expect(stubs[0]!.observe).not.toHaveBeenCalled();
     expect(sessions.size).toBe(0);
   });
 

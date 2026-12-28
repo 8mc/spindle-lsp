@@ -10,7 +10,7 @@ import { VariableTracker } from './variable-tracker.js';
 import { WidgetRegistry } from './widget-registry.js';
 import { MarkupIndex } from '../markup/markup-index.js';
 import type { PassageMarkup } from '../markup/passage-markup.js';
-import { isMacroSource, isTweeFile } from './macro-sources.js';
+import { isMacroSource, isTweeFile, isTweeLanguage } from './macro-sources.js';
 import {
   UNDECLARED_STORY_FORMAT,
   resolveStoryFormat,
@@ -294,6 +294,17 @@ export class WorkspaceModel extends EventEmitter {
 
   isCompilerStorySource(uri: string): boolean {
     return this.compilerSources?.get(this.diskUri(uri)) === 'story';
+  }
+
+  /** Whether the editor should treat this buffer as a Twee source. */
+  isStoryDocument(uri: string, languageId?: string): boolean {
+    if (this.isMacroSource(uri) || this.isCompilerHtmlSource(uri)) return false;
+    if (this.isCompilerStorySource(uri)) return true;
+    let source = uri;
+    if (uri.startsWith('file:')) {
+      try { source = fileURLToPath(uri); } catch { return false; }
+    }
+    return isTweeFile(source) || isTweeLanguage(languageId);
   }
 
   /** The authored inputs eligible to supply project metadata. */

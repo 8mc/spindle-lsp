@@ -130,7 +130,7 @@ export class PlaySessions {
   private readonly idleMs: number;
   /** Sessions being opened; they count toward the cap before they are registered. */
   private starting = 0;
-  /** Set by closeAll(): no session may be registered after shutdown. */
+  /** Set by closeAll(): no new sessions may boot or be registered. */
   private closing = false;
 
   constructor(options: PlaySessionsOptions = {}) {
@@ -164,8 +164,10 @@ export class PlaySessions {
     this.starting++;
     try {
       const play = await this.load();
+      if (this.closing) throw shuttingDown();
       const path = resolve(process.cwd(), storyPath);
       const { html, notes: storyNotes } = await play.resolveStoryHtml({ path });
+      if (this.closing) throw shuttingDown();
       const notes = [...storyNotes, ...runtimeNote(path, play.version)];
       // Forward the host authorization checked before loading/compiling.
       // Older supported runtimes ignore the extra option.
@@ -173,8 +175,8 @@ export class PlaySessions {
       const session = await play.openPlaySession(sessionOptions);
       let observation: Observation;
       try {
+        if (this.closing) throw shuttingDown();
         observation = passage === undefined ? await session.observe() : await session.goto(passage);
-        // closeAll() ran while this start was in flight.
         if (this.closing) throw shuttingDown();
       } catch (error) {
         await session.close().catch(() => {});
