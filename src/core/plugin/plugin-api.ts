@@ -47,8 +47,8 @@ export interface PluginContext {
   isCurrentEditTarget?(uri: string): boolean;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
-  /** Whether another active story project needs protection from edits to this Twee source. */
-  isSharedPassageSource?(uri: string): boolean;
+  /** Whether another active project includes this source or could include it after pending discovery. */
+  isSharedPassageSource?(uri: string, options?: { includePendingProjects?: boolean }): boolean;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */
   documentVersion?(uri: string): number | null;
 }

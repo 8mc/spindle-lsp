@@ -94,7 +94,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   let appendPassage: ((body: string) => TextEdit) | undefined;
   let sharedSource: boolean | undefined;
   const createPassage = (name: string) => {
-    if (sharedSource ??= options.isSharedPassageSource?.(uri) ?? false) return;
+    if (sharedSource ??= options.isSharedPassageSource?.(uri, { includePendingProjects: true }) ?? false) return;
     if (!creations.has(name)) {
       if (!appendPassage) {
         const text = workspace.documents.getText(uri) ?? '';

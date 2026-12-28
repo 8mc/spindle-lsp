@@ -227,9 +227,10 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
         const owner = openProjects.get(uri);
         if (!owner || owner.project === project) publishDiagnostics(uri);
       },
-      isSharedPassageSource: uri => {
+      isSharedPassageSource: (uri, options) => {
         const identity = sourceIdentity(uri);
-        return [...projects.values()].some(entry => entry.project !== project && entry.project.hasSharedStorySource(identity));
+        return [...projects.values()].some(entry => entry.project !== project
+          && entry.project.hasSharedStorySource(identity, options?.includePendingProjects));
       },
     });
     const entry = { root, project, handlers };
@@ -906,7 +907,10 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return isAbsolute(path) && isStorySource(path) && canDiscoverWorkspaceFile(path, keepOpen);
   }
 
-  function hasSharedStorySource(identity: string): boolean {
+  function hasSharedStorySource(identity: string, includePendingProjects = false): boolean {
+    // A compiler project can discover sources outside its root while an edit request is in flight.
+    if (includePendingProjects && workspaceRoot !== undefined && (!workspace.initialized || rescanPending)
+      && isAbsolute(uriToFsPath(identity))) return true;
     if (scanError) return false;
     if (workspace.isCompilerStorySource(identity)) return true;
     const uri = editorUris.get(identity) ?? identity;
