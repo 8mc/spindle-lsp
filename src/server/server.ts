@@ -993,8 +993,9 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     const name = options?.existingLinkTarget;
     if (name !== undefined) {
       if (!usesStorySource(identity)) return false;
+      // Unsaved passage names can shift generated destinations during media allocation.
       return !!scanError || !workspace.isSpindleProject() || unreadableStories.size > 0
-        || workspace.hasPassageDestination(name);
+        || workspace.refreshMediaDestinations() !== undefined || workspace.hasPassageDestination(name);
     }
     if (scanError) return false;
     if (workspace.isCompilerStorySource(identity)) return true;

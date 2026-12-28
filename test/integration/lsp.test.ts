@@ -2006,14 +2006,21 @@ describe('Integration: LSP server over stdio', () => {
       .rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
   });
 
-  it('withholds shared spelling fixes and rechecks a previously offered command (#671)', async () => {
-    const chapter = ':: Chapter\n' + '[[Hall]]'.repeat(800);
+  it.each([false, true])('rechecks spelling fixes against shared destinations (generated=%s) (#671)', async generated => {
+    const target = generated ? 'Hall 2' : 'Hall';
+    const suggestion = generated ? 'Hall 3' : 'Halls';
+    const chapter = ':: Chapter\n' + `[[${target}]]`.repeat(800);
     const shared = makeTempWorkspace({ 'chapter.tw': chapter });
-    const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
-    const firstStory = ':: StoryVariables\n:: Halls\n';
+    const sources = ['story.tw', join(shared, 'chapter.tw')];
+    const firstStory = `:: StoryVariables\n:: ${suggestion}\n`;
     const secondStory = ':: StoryVariables\n:: Hall\n';
-    const first = makeTempWorkspace({ 'story.tw': firstStory, 'twee-ts.config.json': config });
-    const second = makeTempWorkspace({ 'story.tw': secondStory, 'twee-ts.config.json': config });
+    const secondDisk = generated ? ':: StoryVariables\n' : secondStory;
+    const first = makeTempWorkspace({ 'story.tw': firstStory, 'twee-ts.config.json': JSON.stringify({ sources }) });
+    const second = makeTempWorkspace({
+      'story.tw': secondDisk,
+      'twee-ts.config.json': JSON.stringify({ sources: generated ? [...sources, 'Hall.svg'] : sources }),
+      'Hall.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+    });
     const session = await startLsp(null, {}, { workspace: { applyEdit: true, workspaceEdit: { documentChanges: true } } });
     const firstUri = uriFor(first, 'story.tw');
     const secondUri = uriFor(second, 'story.tw');
@@ -2024,19 +2031,23 @@ describe('Integration: LSP server over stdio', () => {
     const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP300'));
     const actions = async () => (await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
       textDocument: { uri }, range: diagnostics.at(-1)!.range, context: { diagnostics },
-    })).filter(action => action.title === "Change to 'Halls'");
+    })).filter(action => action.title === `Change to '${suggestion}'`);
     const offered = await actions();
     expect(offered.some(action => action.edit)).toBe(true);
     const deferred = offered.findLast(action => action.command)?.command;
     expect(deferred).toBeDefined();
 
-    await didOpen(session, secondUri, secondStory);
+    await didOpen(session, secondUri, secondDisk);
     await documentSymbolNames(session, secondUri);
-    expect(await actions()).toEqual([]);
+    if (generated) {
+      expect(await actions()).not.toHaveLength(0);
+      await didChangeFull(session, secondUri, 2, secondStory);
+    }
     let applied = false;
     session.conn.onRequest('workspace/applyEdit', () => { applied = true; return { applied: true }; });
     await session.conn.sendRequest('workspace/executeCommand', deferred!);
     expect(applied).toBe(false);
+    expect(await actions()).toHaveLength(0);
   });
 
   it.each([false, true])('checks shared formatting against the other compiler roles (agree=%s) (#672)', async agree => {
