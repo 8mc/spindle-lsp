@@ -41,6 +41,8 @@ export interface WorkspaceModelConfig {
   compilerProject?: CompilerProject;
   /** Keep each unsaved editor draft separate from the file-backed project. */
   isolateDrafts?: boolean;
+  /** Whether a file-backed editor buffer is being edited outside compiler membership. */
+  isFileDraft?(uri: string): boolean;
   /** The disk identity of an open editor buffer. */
   diskUri?(uri: string): string;
 }
@@ -110,6 +112,7 @@ export class WorkspaceModel extends EventEmitter {
 
   private readonly workspaceRoot: string | undefined;
   private readonly isolateDrafts: boolean;
+  private readonly isFileDraft?: WorkspaceModelConfig['isFileDraft'];
   private readonly sourcePaths: ReadonlyMap<string, string> | undefined;
   private readonly diskUri: (uri: string) => string;
   private readonly compareSources: typeof compareSourceUris;
@@ -144,6 +147,7 @@ export class WorkspaceModel extends EventEmitter {
     this.documents = new DocumentStore();
     this.sourcePaths = config?.sourcePaths;
     this.isolateDrafts = config?.isolateDrafts ?? false;
+    this.isFileDraft = config?.isFileDraft;
     this.diskUri = config?.diskUri ?? (uri => uri);
     this.compareSources = (left, right) => {
       const a = this.diskUri(left);
@@ -299,10 +303,11 @@ export class WorkspaceModel extends EventEmitter {
 
   isDraft(uri: string): boolean {
     // Imported markup has an empty URI and belongs to the compiler story.
-    return (this.isolateDrafts || this.compilerSources !== undefined) && uri !== '' && !/^file:/i.test(uri);
+    return this.isFileDraft?.(uri) === true
+      || ((this.isolateDrafts || this.compilerSources !== undefined) && uri !== '' && !/^file:/i.test(uri));
   }
 
-  /** The file-backed story and each untitled document have their own scope. */
+  /** The compiled story and each draft have their own scope. */
   sharesStoryScope(uri: string, other: string): boolean {
     return uri === other || (!this.isDraft(uri) && !this.isDraft(other));
   }

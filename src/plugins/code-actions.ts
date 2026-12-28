@@ -41,6 +41,7 @@ export interface CodeActionOptions {
   workspaceRoot?: string;
   openDocument?: PluginContext['openDocument'];
   isSharedPassageSource?: PluginContext['isSharedPassageSource'];
+  hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
   /** Aggregate rewritten passage characters to validate eagerly; selection uses Infinity. */
   passageEditBudget?: number;
 }
@@ -75,7 +76,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   const actions: CodeAction[] = [];
   const declarations = new Map<'$' | '%', MacroConfigAction | null>();
   const declare = (sigil: '$' | '%', name: string) => {
-    if (!declarations.has(sigil)) declarations.set(sigil, prepareDeclaration(workspace, sigil));
+    if (!declarations.has(sigil)) declarations.set(sigil, prepareDeclaration(workspace, sigil, options));
     const action = declarations.get(sigil)?.(name);
     // Each diagnostic keeps its own action while sharing the prepared edit.
     return action ? [{ ...action }] : [];
@@ -143,7 +144,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
         actions.push(...declareVariable(diag, '$', declare));
         break;
       case DiagnosticCode.NoStoryVariables: {
-        const action = fixNoStoryVariables(workspace);
+        const action = fixNoStoryVariables(workspace, options);
         if (action) actions.push(action);
         break;
       }
@@ -470,7 +471,7 @@ function declareVariable(diag: SpindleDiagnostic, sigil: '$' | '%', declare: (si
 }
 
 /** Prepare one declaration destination per scope and request snapshot. */
-function prepareDeclaration(workspace: WorkspaceModel, sigil: '$' | '%'): MacroConfigAction | null {
+function prepareDeclaration(workspace: WorkspaceModel, sigil: '$' | '%', options: CodeActionOptions): MacroConfigAction | null {
   const opposite = sigil === '$' ? workspace.variables.getDeclaredTransient() : workspace.variables.getDeclared();
   const passage = workspace.getVariableDeclarationPassage(sigil === '$' ? 'StoryVariables' : 'StoryTransients');
   if (!passage) return null;
@@ -484,9 +485,9 @@ function prepareDeclaration(workspace: WorkspaceModel, sigil: '$' | '%'): MacroC
   const insertion = insertLinesAt(text, boundary, '', eol);
   const byName = new Map<string, CodeAction>();
   return name => {
-    if (opposite.has(name)) return null;
     let action = byName.get(name);
     if (!action) {
+      if (opposite.has(name) || options.hasVariableDeclarationConflict?.(passage, name)) return null;
       action = {
         title: `Declare '${sigil}${name}' in ${sigil === '$' ? 'StoryVariables' : 'StoryTransients'}`,
         kind: 'quickfix',
@@ -505,13 +506,14 @@ function prepareDeclaration(workspace: WorkspaceModel, sigil: '$' | '%'): MacroC
 
 function fixNoStoryVariables(
   workspace: WorkspaceModel,
+  options: CodeActionOptions,
 ): CodeAction | null {
   // A source declaration with an omitted runtime role must be repaired in
   // place; appending a duplicate would replace its original body.
   if (workspace.hasPassageName('StoryVariables')) return null;
   // Same owner as the SP202 diagnostic, so applying the fix clears it.
   const targetUri = missingStoryVariablesOwner(workspace);
-  if (targetUri === undefined) return null;
+  if (targetUri === undefined || options.isSharedPassageSource?.(targetUri, { includePendingProjects: true })) return null;
 
   const text = workspace.documents.getText(targetUri);
   if (text === undefined) return null;
@@ -685,6 +687,7 @@ export const codeActionsPlugin: SpindlePlugin = {
           workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
           openDocument: ctx.openDocument,
           isSharedPassageSource: ctx.isSharedPassageSource,
+          hasVariableDeclarationConflict: ctx.hasVariableDeclarationConflict,
           // Clients without server-applied edits need complete direct edits.
           passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
         },
