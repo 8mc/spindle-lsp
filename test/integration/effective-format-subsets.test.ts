@@ -192,12 +192,48 @@ it.each(['utf16le', 'utf16be'])('checks compiler-selected %s stories and include
   }
   const subset = cli('check', '--format=json', 'story.tw');
   expect(subset.status, subset.stderr).toBe(0);
+  expect(subset.stdout).not.toContain('SP300');
+  const format = cli('format', '--check', 'story.tw');
+  expect(format.status, format.stderr).toBe(0);
   expect(cli('format', '--check', 'hall.tw').stderr).toContain('Invalid UTF-8');
   await withMcp(async client => {
     const check = (path: string) => client.callTool({ name: 'spindle_check', arguments: { path } });
     const selected = await check('hall.tw');
     expect(selected.isError).toBeFalsy();
     expect(JSON.stringify(selected.content)).toContain('SP100');
+    const sibling = await check('story.tw');
+    expect(sibling.isError).toBeFalsy();
+    expect(JSON.stringify(sibling.content)).not.toContain('SP300');
+  });
+});
+
+it('checks compiler-selected Windows-1252 stories using authored coordinates (#669)', async () => {
+  const chapter = ':: StoryVariables\r\n:: Café €\r\nCafé € {unknownMacro}\r\n';
+  const bytes = Buffer.from(chapter.replaceAll('€', '\x80'), 'latin1');
+  writeFileSync(join(directory, 'chapter.tw'), bytes);
+  writeFileSync(join(directory, 'story.tw'), ':: Start\n[[Café €]]\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","chapter.tw"]}');
+  const compiled = await compile({ sources: [join(directory, 'chapter.tw')], outputMode: 'twee3' });
+  expect(compiled.story.passages).toContainEqual(expect.objectContaining({ name: 'Café €', text: 'Café € {unknownMacro}' }));
+
+  for (const paths of [[], ['chapter.tw']]) {
+    const result = cli('check', '--format=json', ...paths);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain('Unknown macro {unknownMacro}.');
+    expect(result.stdout).not.toContain('SP300');
+  }
+  const subset = cli('check', '--format=json', 'story.tw');
+  expect(subset.status, subset.stderr).toBe(0);
+  expect(subset.stdout).not.toContain('SP300');
+  expect(cli('format', 'chapter.tw').stderr).toContain('Invalid UTF-8');
+  expect(readFileSync(join(directory, 'chapter.tw'))).toEqual(bytes);
+
+  await withMcp(async client => {
+    const check = (path: string) => client.callTool({ name: 'spindle_check', arguments: { path } });
+    const selected = await check('chapter.tw');
+    expect(selected.isError).toBeFalsy();
+    expect(JSON.parse((selected.content as { text: string }[])[0].text))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ file: 'chapter.tw', line: 3, column: 8, code: 'SP100' })]));
     const sibling = await check('story.tw');
     expect(sibling.isError).toBeFalsy();
     expect(JSON.stringify(sibling.content)).not.toContain('SP300');
@@ -239,8 +275,8 @@ it.each(['utf16le', 'utf16be'])('blocks writes when compiler StoryData is %s (#6
   expect(compiled.story.twine2.format).toBe('SugarCube');
   for (const args of [['--check'], []]) {
     const result = cli('format', ...args, 'story.tw');
-    expect(result.status).toBe(2);
-    expect(result.stderr).toMatch(/Cannot determine the story format: .*meta\.tw/);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain('Skipped: story format is SugarCube');
     expect(readFileSync(join(directory, 'story.tw'), 'utf8')).toBe(story);
   }
 });

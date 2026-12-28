@@ -142,6 +142,19 @@ function dominantEol(text: string): string {
   return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '\n';
 }
 
+function passageFormatKind(header: string, line: number, aliases?: TagAliases) {
+  const role = parsePassageHeader(header, line);
+  if (role) role.tags = resolvePassageTags(role.tags, aliases);
+  const kind = classifyPassage(header, role?.tags);
+  return role && (role.name === 'StorySettings' || !isRuntimePassage({ name: role.name })
+    || role.tags.includes('Twine.private') || (kind === 'normal' && !isMarkupPassage(role))) ? undefined : kind;
+}
+
+export function formattingRolesAgree(text: string, first?: TagAliases, second?: TagAliases): boolean {
+  return first === second || splitPassages(text.slice(bomLength(text))).every(({ header, startLine }) =>
+    passageFormatKind(header, startLine, first) === passageFormatKind(header, startLine, second));
+}
+
 async function formatLf(text: string, options?: FormatOptions): Promise<string> {
   const isBlock = options?.isBlock ?? buildDefaultIsBlock(text, options?.tagAliases);
   const isDedentingSubMacro = options?.isDedentingSubMacro
@@ -171,13 +184,9 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
     }
 
     if (passage.body === '') continue;
-    const role = parsePassageHeader(passage.header, passage.startLine);
-    if (role) role.tags = resolvePassageTags(role.tags, options?.tagAliases);
-    const kind = classifyPassage(passage.header, role?.tags);
     // Compiler metadata, including the legacy IFID, keeps its name-based role even with code tags.
-    const body = role && (role.name === 'StorySettings' || !isRuntimePassage({ name: role.name })
-      || role.tags.includes('Twine.private') || (kind === 'normal' && !isMarkupPassage(role)))
-      ? passage.body
+    const kind = passageFormatKind(passage.header, passage.startLine, options?.tagAliases);
+    const body = kind === undefined ? passage.body
       : await formatPassage(passage.body, {
       kind,
       prettier: prettier?.prettier,

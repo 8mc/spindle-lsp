@@ -1,9 +1,9 @@
 import { parsePassageHeader } from '../parsing/passage-parser.js';
 import { splitLines } from '../text.js';
-import { readRegularFile } from './regular-files.js';
+import { readRegularFile, type TextEncoding } from './regular-files.js';
 
 /** Read a story for the format gate, ignoring malformed UTF-8 only if it has no StoryData. */
-export function readFormatContextSource(path: string, twee2Compat = false, allowUtf16 = false): string | undefined {
+export function readFormatContextSource(path: string, twee2Compat = false, encoding?: TextEncoding): string | undefined {
   let mayContainStoryData = true;
   try {
     return readRegularFile(path, bytes => {
@@ -14,7 +14,7 @@ export function readFormatContextSource(path: string, twee2Compat = false, allow
       // The rejected source is never indexed or passed to the formatter.
       mayContainStoryData = utf16 || twee2Compat || splitLines(bytes.toString('utf8'))
         .some((line, index) => parsePassageHeader(line, index)?.name === 'StoryData');
-    }, allowUtf16);
+    }, encoding);
   } catch (error) {
     if (mayContainStoryData) {
       throw new Error(`Cannot determine the story format: ${path}: ${(error as Error).message}`, { cause: error });

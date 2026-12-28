@@ -94,6 +94,13 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
     return passageEditor.edit(diag, name);
   };
   const creations = new Map<string, CodeAction | undefined>();
+  const linkConflicts = new Map<string, boolean>();
+  const canChangeLink = (name: string) => {
+    if (!linkConflicts.has(name)) linkConflicts.set(name, options.isSharedPassageSource?.(uri, {
+      includePendingProjects: true, existingLinkTarget: name,
+    }) ?? false);
+    return !linkConflicts.get(name);
+  };
   let appendPassage: ((body: string) => TextEdit) | undefined;
   let sharedSource: boolean | undefined;
   const createPassage = (name: string) => {
@@ -154,7 +161,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
         actions.push(...declareVariable(diag, '%', declare));
         break;
       case DiagnosticCode.BrokenPassageLink:
-        actions.push(...fixBrokenLink(uri, diag, editPassage, createPassage));
+        actions.push(...fixBrokenLink(uri, diag, editPassage, createPassage, canChangeLink));
         break;
       // No quick fix for other diagnostic codes
     }
@@ -571,13 +578,17 @@ function fixUnquotedPassageName(uri: string, diag: SpindleDiagnostic, editPassag
 // Quick fix: SP300 — Change a broken link to a close passage, or create the passage
 // ---------------------------------------------------------------------------
 
-function fixBrokenLink(uri: string, diag: SpindleDiagnostic, editPassage: PassageEdit, createPassage: (name: string) => CodeAction | undefined): CodeAction[] {
+function fixBrokenLink(uri: string, diag: SpindleDiagnostic, editPassage: PassageEdit,
+  createPassage: (name: string) => CodeAction | undefined, canChangeLink: (name: string) => boolean,
+): CodeAction[] {
   if (diag.data?.kind !== 'unknown-passage') return [];
   const { name, suggestions } = diag.data;
   const actions: CodeAction[] = [];
-  for (const suggestion of suggestions) {
-    const action = passageAction(uri, diag, suggestion, `Change to '${suggestion}'`, editPassage);
-    if (action) actions.push(action);
+  if (suggestions.length && canChangeLink(name)) {
+    for (const suggestion of suggestions) {
+      const action = passageAction(uri, diag, suggestion, `Change to '${suggestion}'`, editPassage);
+      if (action) actions.push(action);
+    }
   }
   const creation = createPassage(name);
   // Each action receives its own originating diagnostic below.

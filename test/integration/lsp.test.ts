@@ -1930,9 +1930,10 @@ describe('Integration: LSP server over stdio', () => {
   it.each([[false, false], [false, true], [true, false], [true, true]])(
     'isolates an excluded draft at open (rooted=%s, initial scan complete=%s) (#645, #651)', async (rooted, scanned) => {
       const story = ':: StoryVariables\n:: Start\n[[Scratch]]\n';
-      const draft = ':: Scratch\n[[Scratch]]\n';
+      const draft = ':: Scratch\n[[Scratch]]\n{customMacro}\n';
       const dir = makeTempWorkspace({
         'story.tw': story, 'draft.tw': draft, 'twee-ts.config.json': '{"sources":["story.tw"]}',
+        'spindle.config.json': '{"macros":{"customMacro":{"description":"Configured macro"}}}',
       });
       const session = await startLsp(rooted ? dir : null);
       const main = uriFor(dir, 'story.tw');
@@ -1946,6 +1947,9 @@ describe('Integration: LSP server over stdio', () => {
       expect(await session.conn.sendRequest('textDocument/definition', {
         textDocument: { uri }, position: { line: 1, character: 3 },
       })).toMatchObject({ uri });
+      expect(await session.conn.sendRequest('textDocument/hover', {
+        textDocument: { uri }, position: { line: 2, character: 3 },
+      })).toMatchObject({ contents: { value: expect.stringContaining('Configured macro') } });
       if (!scanned) await didOpen(session, main, story);
       expect(await session.conn.sendRequest('textDocument/definition', {
         textDocument: { uri: main }, position: { line: 2, character: 3 },
@@ -2000,6 +2004,74 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.conn.sendRequest('workspace/symbol', { query: 'Closed project only' })).toEqual([]);
     await expect(session.conn.sendRequest('textDocument/rename', { ...target, newName: 'Atrium' }))
       .rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
+  });
+
+  it('withholds shared spelling fixes and rechecks a previously offered command (#671)', async () => {
+    const chapter = ':: Chapter\n' + '[[Hall]]'.repeat(800);
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
+    const firstStory = ':: StoryVariables\n:: Halls\n';
+    const secondStory = ':: StoryVariables\n:: Hall\n';
+    const first = makeTempWorkspace({ 'story.tw': firstStory, 'twee-ts.config.json': config });
+    const second = makeTempWorkspace({ 'story.tw': secondStory, 'twee-ts.config.json': config });
+    const session = await startLsp(null, {}, { workspace: { applyEdit: true, workspaceEdit: { documentChanges: true } } });
+    const firstUri = uriFor(first, 'story.tw');
+    const secondUri = uriFor(second, 'story.tw');
+    const uri = uriFor(shared, 'chapter.tw');
+    await didOpen(session, firstUri, firstStory);
+    await documentSymbolNames(session, firstUri);
+    await didOpen(session, uri, chapter);
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP300'));
+    const actions = async () => (await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostics.at(-1)!.range, context: { diagnostics },
+    })).filter(action => action.title === "Change to 'Halls'");
+    const offered = await actions();
+    expect(offered.some(action => action.edit)).toBe(true);
+    const deferred = offered.findLast(action => action.command)?.command;
+    expect(deferred).toBeDefined();
+
+    await didOpen(session, secondUri, secondStory);
+    await documentSymbolNames(session, secondUri);
+    expect(await actions()).toEqual([]);
+    let applied = false;
+    session.conn.onRequest('workspace/applyEdit', () => { applied = true; return { applied: true }; });
+    await session.conn.sendRequest('workspace/executeCommand', deferred!);
+    expect(applied).toBe(false);
+  });
+
+  it.each([false, true])('checks shared formatting against the other compiler roles (agree=%s) (#672)', async agree => {
+    const chapter = ':: Chapter [library]\nconst x={a:1}\n';
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const sources = ['story.tw', join(shared, 'chapter.tw')];
+    const tagAliases = { library: 'script' };
+    const story = ':: Start\n';
+    const first = makeTempWorkspace({
+      'story.tw': story, 'twee-ts.config.json': JSON.stringify({ sources, tagAliases }),
+    });
+    const second = makeTempWorkspace({
+      'story.tw': story, 'twee-ts.config.json': JSON.stringify({ sources, tagAliases: agree ? tagAliases : undefined }),
+    });
+    const session = await startLsp(null);
+    const firstUri = uriFor(first, 'story.tw');
+    const uri = uriFor(shared, 'chapter.tw');
+    await didOpen(session, firstUri, story);
+    await documentSymbolNames(session, firstUri);
+    await didOpen(session, uri, chapter);
+    const edits = () => {
+      const params = { textDocument: { uri }, options: { tabSize: 2, insertSpaces: true } };
+      const range = { start: { line: 1, character: 0 }, end: { line: 2, character: 0 } };
+      return Promise.all([
+        session.conn.sendRequest<TextEdit[]>('textDocument/formatting', params),
+        session.conn.sendRequest<TextEdit[]>('textDocument/rangeFormatting', { ...params, range }),
+      ]);
+    };
+    const before = await edits();
+    for (const changes of before) {
+      expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, chapter), changes))
+        .toBe(':: Chapter [library]\nconst x = { a: 1 };\n');
+    }
+    await didOpen(session, uriFor(second, 'story.tw'), story);
+    expect(await edits()).toEqual(agree ? before : [null, null]);
   });
 
   it('indexes explicit compiler inputs in secondary roots and guards edits to them (#652)', async () => {
@@ -2261,18 +2333,31 @@ describe('Integration: LSP server over stdio', () => {
     expect(await format()).toEqual(expected);
   });
 
-  it('gates editor formatting when compiler-selected StoryData is UTF-16 (#601)', async () => {
+  it.each(['Spindle', 'SugarCube'])('uses compiler-selected UTF-16 StoryData and passages for %s (#668)', async format => {
+    const story = '::  Start\n[[Target]]\n';
     const dir = makeTempWorkspace({
       'twee-ts.config.json': '{"sources":["meta.tw","story.tw"]}',
-      'story.tw': '::  Start\n',
+      'story.tw': story,
     });
-    writeFileSync(join(dir, 'meta.tw'), '\uFEFF:: StoryData\n{"format":"SugarCube"}\n', 'utf16le');
+    writeFileSync(join(dir, 'meta.tw'), `\uFEFF:: StoryData\n{"format":"${format}"}\n:: Target\n`, 'utf16le');
     const session = await startLsp(dir);
     const uri = uriFor(dir, 'story.tw');
-    expect(await session.conn.sendRequest('textDocument/formatting', {
+    await didOpen(session, uri, story);
+    const edits = await session.conn.sendRequest('textDocument/formatting', {
       textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
-    })).toBeNull();
-    expect(session.errors.join('\n')).toContain('Cannot determine the story format');
+    });
+    const definition = await session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri }, position: { line: 1, character: 3 },
+    });
+    if (format === 'Spindle') {
+      expect(edits).toEqual([expect.objectContaining({ newText: ':: Start\n[[Target]]\n' })]);
+      expect(definition).toMatchObject({ uri: uriFor(dir, 'meta.tw'), range: { start: { line: 2 } } });
+    } else {
+      expect(edits).toBeNull();
+      expect(definition).toBeNull();
+      expect(session.log()).toContain('story format "SugarCube" is not Spindle');
+    }
+    expect(session.errors).toEqual([]);
   });
 
   it('counts references from effective HTML passages in passage lenses (#523)', async () => {

@@ -103,7 +103,7 @@ export async function addProjectSources(
   contents: Map<string, string>,
   root: string,
   compilerProject?: CompilerProject,
-  allowUtf16StorySources = false,
+  checkCompilerEncodings = false,
 ): Promise<void> {
   const compilerPaths = compilerProject?.sources;
   for (const filePath of await findProjectSources(root, compilerPaths)) {
@@ -113,12 +113,13 @@ export async function addProjectSources(
     if (contents.has(uri)) continue;
     if ((compilerPaths?.get(filePath) ?? (isTweeFile(filePath) ? 'story' : 'script')) === 'story') {
       const twee2 = usesTwee2(compilerProject?.sourcePaths?.get(filePath) ?? filePath, compilerProject);
-      const text = readFormatContextSource(filePath, twee2, allowUtf16StorySources && compilerPaths?.has(filePath));
+      const encoding = compilerPaths?.has(filePath) ? (checkCompilerEncodings ? 'compiler-twee' : 'utf16-bom') : 'utf8';
+      const text = readFormatContextSource(filePath, twee2, encoding);
       if (text !== undefined) contents.set(uri, text);
       continue;
     }
     try {
-      contents.set(uri, readRegularFile(filePath, undefined, compilerPaths?.get(filePath) === 'script'));
+      contents.set(uri, readRegularFile(filePath, undefined, compilerPaths?.get(filePath) === 'script' ? 'utf16-bom' : 'utf8'));
     } catch {
       // Skip unreadable files
     }

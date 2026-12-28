@@ -75,7 +75,7 @@ export async function checkProject(
 
   const fileContents = readFiles(files, project.compilerProject);
   const workspace = await createBatchWorkspace(files, fileContents, undefined, cwd, {
-    selectedPaths: selected, project, allowUtf16StorySources: true,
+    selectedPaths: selected, project, checkCompilerEncodings: true,
   });
 
   try {
