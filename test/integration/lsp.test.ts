@@ -1954,6 +1954,16 @@ describe('Integration: LSP server over stdio', () => {
       .rejects.toThrow('Cannot rename: an edited source also belongs to another active story project.');
   });
 
+  it('keeps untitled edits available when the working directory is a secondary workspace folder (#652)', async () => {
+    const primary = makeTempWorkspace({ 'story.tw': ':: Start\n', 'twee-ts.config.json': '{"sources":["story.tw"]}' });
+    const session = await startLsp(primary, {}, {}, [primary, process.cwd()]);
+    const uri = 'untitled:Draft';
+    await didOpen(session, uri, ':: Draft\n');
+    expect(await session.conn.sendRequest('textDocument/rename', {
+      textDocument: { uri }, position: { line: 0, character: 4 }, newName: 'Renamed',
+    })).toMatchObject({ changes: { [uri]: [expect.objectContaining({ newText: 'Renamed' })] } });
+  });
+
   it('publishes the combined diagnostics for an unopened source in two compiler projects (#624)', async () => {
     const shared = makeTempWorkspace({ 'chapter.tw': ':: Chapter\n[[Hall]]\n' });
     const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });

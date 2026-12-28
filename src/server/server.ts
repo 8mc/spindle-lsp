@@ -772,8 +772,10 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
 
   function isSecondarySource(uri: string): boolean {
     if (!otherRoots.length) return false;
+    const path = uriToFsPath(uri);
+    if (!isAbsolute(path)) return false;
     const identity = uriToFsPath(sourceIdentity(uri));
-    return secondaryCompilerPaths.has(identity) || isInOtherWorkspace(uriToFsPath(uri), workspaceRoot)
+    return secondaryCompilerPaths.has(identity) || isInOtherWorkspace(path, workspaceRoot)
       || isInOtherWorkspace(identity, realWorkspaceRoot, true);
   }
 
