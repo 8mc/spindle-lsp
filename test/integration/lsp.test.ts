@@ -2435,28 +2435,34 @@ describe('Integration: LSP server over stdio', () => {
     expect(session.errors).toEqual([]);
   });
 
-  it.each(['latin1', 'utf16le'] as const)('routes navigation through the physical path of a %s source (#680)', async encoding => {
+  it.each(['latin1', 'utf16le'] as const)('routes navigation through the physical path and other aliases of a %s source (#680)', async encoding => {
     const story = ':: Start\nCafé [[Next]]\n:: Next\n';
     const dir = makeTempWorkspace({ 'twee-ts.config.json': '{"sources":["alias.tw"]}' });
     writeFileSync(join(dir, 'real.tw'), encoding === 'utf16le' ? '\uFEFF' + story : story, encoding);
     symlinkSync('real.tw', join(dir, 'alias.tw'));
+    symlinkSync('real.tw', join(dir, 'other.tw'));
     const session = await startLsp(dir);
     const alias = uriFor(dir, 'alias.tw');
     const physical = uriFor(dir, 'real.tw');
+    const otherAlias = uriFor(dir, 'other.tw');
     await didOpen(session, alias, story);
     const position = { line: 1, character: 8 };
     const request = (method: string, uri: string, extra = {}) =>
       session.conn.sendRequest(method, { textDocument: { uri }, position, ...extra });
     const definition = await request('textDocument/definition', alias);
     expect(definition).toMatchObject({ uri: alias, range: { start: { line: 2 } } });
-    expect(await request('textDocument/definition', physical)).toEqual(definition);
     const context = { context: { includeDeclaration: true } };
-    expect(await request('textDocument/references', physical, context))
-      .toEqual(await request('textDocument/references', alias, context));
     const rename = { newName: 'Hall' };
-    expect(await request('textDocument/rename', physical, rename)).toEqual(await request('textDocument/rename', alias, rename));
+    const references = await request('textDocument/references', alias, context);
+    const edits = await request('textDocument/rename', alias, rename);
+    for (const uri of [physical, otherAlias]) {
+      expect(await request('textDocument/definition', uri)).toEqual(definition);
+      expect(await request('textDocument/references', uri, context)).toEqual(references);
+      expect(await request('textDocument/rename', uri, rename)).toEqual(edits);
+    }
     await didChangeFull(session, alias, 2, story.replace('Café', 'Bistro'));
     expect(await request('textDocument/definition', physical)).toBeNull();
+    expect(await request('textDocument/definition', otherAlias)).toBeNull();
   });
 
   it('counts references from effective HTML passages in passage lenses (#523)', async () => {

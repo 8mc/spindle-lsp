@@ -757,7 +757,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     // name can use the live index if its source agrees through the cursor line.
     if (position && ['onDefinition', 'onReferences', 'onRenameRequest'].includes(method)) {
       try {
-        const path = uriToFsPath(uri);
+        const path = uriToFsPath(sourceIdentity(uri));
         if (!isAbsolute(path)) return undefined;
         const disk = TextDocument.create(uri, active.languageId, 0, readRegularFile(path, undefined, diskSourceEncoding(path)));
         const prefix = { start: { line: 0, character: 0 }, end: { line: position.line + 1, character: 0 } };
