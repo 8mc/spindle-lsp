@@ -2253,10 +2253,12 @@ describe('Integration: LSP server over stdio', () => {
 
   it.each([
     ['SP100', '{grete}', { greet: {} }, { greet: {}, greetly: {} }, { grete: {} }, "Change to '{greet}'"],
+    ['SP100', '{boox}Hello{/boox}', { box: { container: true } }, { box: { container: true } },
+      { box: { container: false } }, "Change to '{box}'"],
     ['SP101', '{box}Hello', { box: { container: true } }, { box: { container: true } }, { box: { container: false } }, 'Insert {/box}'],
     ['SP101', '{box}{inner}Hello', { box: { container: true }, inner: {} },
       { box: { container: true }, inner: {} }, { box: { container: true }, inner: { container: true } }, 'Insert {/box}'],
-  ] as const)('offers shared %s edits for %s only when the other project agrees about the macro (#674, #677)',
+  ] as const)('offers shared %s edits for %s only when the other project agrees about the macro (#674, #677, #682)',
     async (code, body, primaryMacros, compatibleMacros, conflictingMacros, title) => {
       const chapter = `:: Chapter\n${body}\n`;
       const shared = makeTempWorkspace({ 'chapter.tw': chapter });
@@ -2284,7 +2286,7 @@ describe('Integration: LSP server over stdio', () => {
       expect(await titles()).toContain(title);
       await didOpen(session, uriFor(conflicting, 'story.tw'), story);
       expect(await titles()).not.toContain(title);
-      if (code === 'SP100') expect(await titles()).toContain("Add 'grete' to spindle.config.json");
+      if (code === 'SP100') expect(await titles()).toContain(`Add '${body.startsWith('{grete}') ? 'grete' : 'boox'}' to spindle.config.json`);
     });
 
   it.each([
@@ -2431,6 +2433,36 @@ describe('Integration: LSP server over stdio', () => {
       [uriFor(dir, 'meta.tw')]: [expect.objectContaining({ newText: 'Hall' })],
     });
     expect(session.errors).toEqual([]);
+  });
+
+  it.each(['latin1', 'utf16le'] as const)('routes navigation through the physical path and other aliases of a %s source (#680)', async encoding => {
+    const story = ':: Start\nCafé [[Next]]\n:: Next\n';
+    const dir = makeTempWorkspace({ 'twee-ts.config.json': '{"sources":["alias.tw"]}' });
+    writeFileSync(join(dir, 'real.tw'), encoding === 'utf16le' ? '\uFEFF' + story : story, encoding);
+    symlinkSync('real.tw', join(dir, 'alias.tw'));
+    symlinkSync('real.tw', join(dir, 'other.tw'));
+    const session = await startLsp(dir);
+    const alias = uriFor(dir, 'alias.tw');
+    const physical = uriFor(dir, 'real.tw');
+    const otherAlias = uriFor(dir, 'other.tw');
+    await didOpen(session, alias, story);
+    const position = { line: 1, character: 8 };
+    const request = (method: string, uri: string, extra = {}) =>
+      session.conn.sendRequest(method, { textDocument: { uri }, position, ...extra });
+    const definition = await request('textDocument/definition', alias);
+    expect(definition).toMatchObject({ uri: alias, range: { start: { line: 2 } } });
+    const context = { context: { includeDeclaration: true } };
+    const rename = { newName: 'Hall' };
+    const references = await request('textDocument/references', alias, context);
+    const edits = await request('textDocument/rename', alias, rename);
+    for (const uri of [physical, otherAlias]) {
+      expect(await request('textDocument/definition', uri)).toEqual(definition);
+      expect(await request('textDocument/references', uri, context)).toEqual(references);
+      expect(await request('textDocument/rename', uri, rename)).toEqual(edits);
+    }
+    await didChangeFull(session, alias, 2, story.replace('Café', 'Bistro'));
+    expect(await request('textDocument/definition', physical)).toBeNull();
+    expect(await request('textDocument/definition', otherAlias)).toBeNull();
   });
 
   it('counts references from effective HTML passages in passage lenses (#523)', async () => {

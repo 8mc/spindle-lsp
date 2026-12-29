@@ -9,7 +9,7 @@ import { z } from 'zod';
 
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
 import { computeDiagnostics, prepareBatchDiagnostics } from '../plugins/diagnostics.js';
-import { buildProjectFormatContext, formatDocument, LEGACY_FORMAT_NOTE } from '../plugins/format.js';
+import { readFormattingBatch, formatDocument, LEGACY_FORMAT_NOTE } from '../plugins/format.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import type { Diagnostic } from '../core/types.js';
@@ -180,20 +180,14 @@ async function visitFormattedFiles(
   visit: (filePath: string, text: string, formatted: string, selectedPath: string) => void,
 ): Promise<{ skipped?: string; warning?: string }> {
   const { selected, project } = await resolveInputTargets(pattern === undefined ? [] : [pattern], cwd, true);
-  const files = [...selected.keys()];
-  if (files.length === 0) return {};
-  const contents = readFiles(files);
-  const { format, target, isBlock, tagAliases, legacyFiles } = await buildProjectFormatContext(
-    files, contents, cwd, { selectedPaths: selected, project },
-  );
+  if (selected.size === 0) return {};
+  const { texts, context: { format, target, isBlock, tagAliases }, skippedLegacy } = await readFormattingBatch(selected, project, cwd);
   if (!format.isSpindle) return { skipped: skippedFormatNote(format) };
   const warning = target.supported ? undefined : unsupportedVersionMessage(target);
 
-  for (const filePath of files) {
-    if (legacyFiles.has(filePath)) continue;
-    const text = contents.get(pathToFileURL(filePath).toString());
+  for (const [filePath, selectedPath] of selected) {
+    const text = texts.get(filePath);
     if (text === undefined) continue;
-    const selectedPath = selected.get(filePath)!;
     try {
       const prettierPath = formattingSourcePath(filePath, selectedPath, project.compilerProject);
       visit(filePath, text, await formatDocument(text, { filePath: prettierPath, isBlock, tagAliases }), selectedPath);
@@ -202,7 +196,7 @@ async function visitFormattedFiles(
     }
   }
 
-  return { ...(warning && { warning }), ...(legacyFiles.size > 0 && { skipped: LEGACY_FORMAT_NOTE }) };
+  return { ...(warning && { warning }), ...(skippedLegacy && { skipped: LEGACY_FORMAT_NOTE }) };
 }
 
 // ---------------------------------------------------------------------------

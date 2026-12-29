@@ -16,6 +16,7 @@ import { readRegularFile } from '../core/workspace/regular-files.js';
 import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
 import { isMacroSource } from '../core/workspace/macro-sources.js';
 import { PassageNameEditor } from './code-actions/passage-edits.js';
+import { MacroSpellingEdits } from './code-actions/macro-spelling.js';
 import { buildLineStarts, offsetToPosition as textPosition, splitLines } from '../core/text.js';
 import { encodePassageName } from '../core/parsing/passage-parser.js';
 
@@ -118,14 +119,16 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   };
   const byIdentity = indexDiagnostics(uri, workspace);
   const sharedDiagnostics = new Map<WorkspaceModel, ReturnType<typeof indexDiagnostics>>();
-  const canEditMacro = (diag: SpindleDiagnostic) => !options.isSharedPassageSource?.(uri, {
+  const spelling = new MacroSpellingEdits();
+  const canEditMacro = (diag: SpindleDiagnostic, verify?: (other: WorkspaceModel, otherUri: string) => boolean) => !options.isSharedPassageSource?.(uri, {
     includePendingProjects: true,
     macroFixApplies: (other, otherUri) => {
       if (!sharedDiagnostics.has(other)) {
         const sameText = other.documents.getText(otherUri) === workspace.documents.getText(uri);
         sharedDiagnostics.set(other, sameText ? indexDiagnostics(otherUri, other) : new Map());
       }
-      return sharedDiagnostics.get(other)?.get(diagnosticIdentity(diag))?.some(candidate => sameMacroIssue(diag, candidate)) ?? false;
+      const candidates = sharedDiagnostics.get(other)?.get(diagnosticIdentity(diag));
+      return !!candidates?.some(candidate => sameMacroIssue(diag, candidate)) && (verify?.(other, otherUri) ?? true);
     },
   });
 
@@ -140,7 +143,11 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
     const firstAction = actions.length;
     switch (diag.code) {
       case DiagnosticCode.UndefinedMacro:
-        actions.push(...fixUndefinedMacro(uri, diag, addMacro, () => canEditMacro(diag)));
+        actions.push(...fixUndefinedMacro(uri, diag, addMacro, (range, suggestion) => {
+          const edits = spelling.edit(workspace.markup.get(uri), range, suggestion);
+          if (edits && canEditMacro(diag, (other, otherUri) =>
+            isDeepStrictEqual(edits, spelling.edit(other.markup.get(otherUri), range, suggestion)))) return edits;
+        }));
         break;
       case DiagnosticCode.MalformedContainer:
       case DiagnosticCode.MalformedElement:
@@ -217,17 +224,18 @@ function fixUndefinedMacro(
   uri: string,
   diag: SpindleDiagnostic,
   addMacro: MacroConfigAction,
-  canReplace: () => boolean,
+  replace: (range: Range, suggestion: string) => TextEdit[] | undefined,
 ): CodeAction[] {
   const data = diag.data;
   if (data?.kind !== 'unknown-macro') return [];
-  const suggestions = data.suggestions.length && canReplace() ? data.suggestions : [];
-  const actions: CodeAction[] = suggestions.map(suggestion => ({
-    title: `Change to '{${suggestion}}'`,
-    kind: QUICK_FIX,
-    diagnosticCodes: [DiagnosticCode.UndefinedMacro],
-    edits: [{ uri, range: data.nameRange, newText: suggestion }],
-  }));
+  const actions: CodeAction[] = [];
+  for (const suggestion of data.suggestions) {
+    const edits = replace(data.nameRange, suggestion);
+    if (edits) actions.push({
+      title: `Change to '{${suggestion}}'`, kind: QUICK_FIX, diagnosticCodes: [DiagnosticCode.UndefinedMacro],
+      edits: edits.map(edit => ({ uri, ...edit })),
+    });
+  }
   const config = addMacro(data.name);
   if (config) actions.push(config);
   return actions;

@@ -72,6 +72,10 @@ export function formattingSourcePath(file: string, selected: string, project?: C
   return isTweeFile(selected) ? selected : project?.sourcePaths?.get(file) ?? selected;
 }
 
+export function isLegacyFormattingPath(file: string, selected: string, project?: CompilerProject): boolean {
+  return usesTwee2(project?.sourcePaths?.get(file) ?? selected, project) || usesTwee2(selected) || usesTwee2(file);
+}
+
 export async function readCompilerProject(root: string): Promise<CompilerProject | undefined> {
   const file = join(root, COMPILER_CONFIG_FILENAME);
   if (!lstatSync(file, { throwIfNoEntry: false })) return undefined;
