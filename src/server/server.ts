@@ -943,7 +943,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     const previous = unreadableStories.get(uri);
     unreadableStories.delete(uri);
     const story = isStorySource(fsPath);
-    const encoding = compilerPaths?.has(fsPath) ? 'utf16-bom' : 'utf8';
+    const encoding = compilerPaths?.has(fsPath) ? 'compiler' : 'utf8';
     try {
       if (!story) {
         return routing?.liveDocument(uri)?.getText() ?? readRegularFile(fsPath, undefined, encoding);
@@ -990,6 +990,11 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
 
   function hasSharedStorySource(identity: string, options?: Parameters<NonNullable<PluginContext['isSharedPassageSource']>>[1]): boolean {
     if (options?.includePendingProjects && hasPendingStorySource(identity)) return true;
+    const uri = editorUris.get(identity) ?? identity;
+    const macroFixApplies = options?.macroFixApplies;
+    if (macroFixApplies) {
+      return usesStorySource(identity) && (!!scanError || unreadableStories.size > 0 || !macroFixApplies(workspace, uri));
+    }
     const name = options?.existingLinkTarget;
     if (name !== undefined) {
       if (!usesStorySource(identity)) return false;
@@ -999,7 +1004,6 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     }
     if (scanError) return false;
     if (workspace.isCompilerStorySource(identity)) return true;
-    const uri = editorUris.get(identity) ?? identity;
     if (!workspace.documents.has(uri) || workspace.isDraft(uri) || workspace.isMacroSource(uri)) return false;
     // A standalone view of the edited file has no separate story sources to update.
     return [...unreadableStories.keys(), ...workspace.passages.getDocumentUris()]

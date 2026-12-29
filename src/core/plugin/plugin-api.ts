@@ -48,8 +48,12 @@ export interface PluginContext {
   isCurrentEditTarget?(uri: string): boolean;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
-  /** Whether another project uses this source. With an existing link target, check whether that project can still resolve it. */
-  isSharedPassageSource?(uri: string, options?: { includePendingProjects?: boolean; existingLinkTarget?: string }): boolean;
+  /** Whether another project uses this source and could be affected by the edit. */
+  isSharedPassageSource?(uri: string, options?: {
+    includePendingProjects?: boolean;
+    existingLinkTarget?: string;
+    macroFixApplies?: (workspace: WorkspaceModel, uri: string) => boolean;
+  }): boolean;
   /** Whether appending this declaration could conflict in another story that uses the source. */
   hasVariableDeclarationConflict?(passage: Passage, name: string): boolean;
   /** Present when versioned edits are supported: the open version, or null for a disk-only file. */

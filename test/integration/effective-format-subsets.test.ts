@@ -179,6 +179,22 @@ it.each(['utf16le', 'utf16be'])('discovers compiler-selected macros in %s JavaSc
   expect(result.stdout).not.toContain('Unknown macro {hello}');
 });
 
+it('checks Windows-1252 JavaScript directly and discovers its macros in selected stories (#676)', async () => {
+  writeFileSync(join(directory, 'story.tw'), ':: StoryVariables\n:: Start\n{hello}\n');
+  writeFileSync(join(directory, 'macro.js'), '/* Café */\nStory.defineMacro({name:"hello",render(){return "Hello";}});', 'latin1');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["story.tw","macro.js"]}');
+  for (const path of ['macro.js', 'story.tw']) {
+    const result = cli('check', '--format=json', path);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ files: [] });
+  }
+  await withMcp(async client => {
+    const result = await client.callTool({ name: 'spindle_check', arguments: { path: 'story.tw' } });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual([]);
+  });
+});
+
 it.each(['utf16le', 'utf16be'])('checks compiler-selected %s stories and includes them in subset context (#666)', async encoding => {
   const bytes = Buffer.from('\uFEFF:: StoryVariables\r\n:: Hall\r\n{unknownMacro}\r\n', 'utf16le');
   writeFileSync(join(directory, 'hall.tw'), encoding === 'utf16be' ? bytes.swap16() : bytes);
@@ -238,6 +254,25 @@ it('checks compiler-selected Windows-1252 stories using authored coordinates (#6
     expect(sibling.isError).toBeFalsy();
     expect(JSON.stringify(sibling.content)).not.toContain('SP300');
   });
+});
+
+it('uses Windows-1252 StoryData when formatting a UTF-8 chapter (#675)', async () => {
+  const meta = Buffer.from(metadata('Spindle') + ':: Café\n', 'latin1');
+  writeFileSync(join(directory, 'meta.tw'), meta);
+  writeFileSync(join(directory, 'story.tw'), '::  Start\n[[Café]]\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["meta.tw","story.tw"]}');
+  const result = cli('format', '--check', 'story.tw');
+  expect(result.status, result.stderr).toBe(1);
+  expect(result.stdout).toContain('story.tw');
+  await withMcp(async client => {
+    const format = (path: string) => client.callTool({ name: 'spindle_format', arguments: { path } });
+    expect((await format('story.tw')).isError).toBeFalsy();
+    const rejected = await format('meta.tw');
+    expect(rejected.isError).toBeTruthy();
+    expect(JSON.stringify(rejected.content)).toContain('Invalid UTF-8');
+  });
+  expect(readFileSync(join(directory, 'story.tw'), 'utf8')).toBe(':: Start\n[[Café]]\n');
+  expect(readFileSync(join(directory, 'meta.tw'))).toEqual(meta);
 });
 
 it('identifies malformed compiler-selected UTF-16 stories in check errors', async () => {

@@ -116,23 +116,23 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
     }
     return creations.get(name);
   };
-  const current = computeDiagnostics(uri, workspace);
-  const identity = (diag: SpindleDiagnostic) => JSON.stringify([
-    diag.code, diag.range.start.line, diag.range.start.character,
-    diag.range.end.line, diag.range.end.character,
-  ]);
-  const byIdentity = new Map<string, SpindleDiagnostic[]>();
-  for (const candidate of current) {
-    const key = identity(candidate);
-    const group = byIdentity.get(key);
-    if (group) group.push(candidate);
-    else byIdentity.set(key, [candidate]);
-  }
+  const byIdentity = indexDiagnostics(uri, workspace);
+  const sharedDiagnostics = new Map<WorkspaceModel, ReturnType<typeof indexDiagnostics>>();
+  const canEditMacro = (diag: SpindleDiagnostic) => !options.isSharedPassageSource?.(uri, {
+    includePendingProjects: true,
+    macroFixApplies: (other, otherUri) => {
+      if (!sharedDiagnostics.has(other)) {
+        const sameText = other.documents.getText(otherUri) === workspace.documents.getText(uri);
+        sharedDiagnostics.set(other, sameText ? indexDiagnostics(otherUri, other) : new Map());
+      }
+      return sharedDiagnostics.get(other)?.get(diagnosticIdentity(diag))?.some(candidate => sameMacroIssue(diag, candidate)) ?? false;
+    },
+  });
 
   for (const diag of diagnostics) {
     // Client diagnostic data can still contain positions from an earlier
     // publication, even when the editor has moved the visible range.
-    const fresh = byIdentity.get(identity(diag))?.find(candidate => isDeepStrictEqual(candidate.range, diag.range)
+    const fresh = byIdentity.get(diagnosticIdentity(diag))?.find(candidate => isDeepStrictEqual(candidate.range, diag.range)
       && isDeepStrictEqual(candidate.data, diag.data));
     // SP202 uses no saved location or data: its fix derives the owner and
     // verifies the missing declaration from the current complete workspace.
@@ -140,11 +140,13 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
     const firstAction = actions.length;
     switch (diag.code) {
       case DiagnosticCode.UndefinedMacro:
-        actions.push(...fixUndefinedMacro(uri, diag, addMacro));
+        actions.push(...fixUndefinedMacro(uri, diag, addMacro, () => canEditMacro(diag)));
         break;
       case DiagnosticCode.MalformedContainer:
       case DiagnosticCode.MalformedElement:
-        actions.push(...fixUnclosedBlock(uri, diag));
+        if (diag.code === DiagnosticCode.MalformedElement || (diag.data?.kind === 'unclosed-block' && canEditMacro(diag))) {
+          actions.push(...fixUnclosedBlock(uri, diag));
+        }
         break;
       case DiagnosticCode.UnquotedPassageName:
         actions.push(...fixUnquotedPassageName(uri, diag, editPassage));
@@ -171,6 +173,33 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   return actions;
 }
 
+function diagnosticIdentity(diag: SpindleDiagnostic): string {
+  const { start, end } = diag.range;
+  return JSON.stringify([diag.code, start.line, start.character, end.line, end.character]);
+}
+
+function indexDiagnostics(uri: string, workspace: WorkspaceModel): Map<string, SpindleDiagnostic[]> {
+  const byIdentity = new Map<string, SpindleDiagnostic[]>();
+  for (const candidate of computeDiagnostics(uri, workspace)) {
+    const key = diagnosticIdentity(candidate);
+    const group = byIdentity.get(key);
+    if (group) group.push(candidate);
+    else byIdentity.set(key, [candidate]);
+  }
+  return byIdentity;
+}
+
+function sameMacroIssue(diag: SpindleDiagnostic, candidate: SpindleDiagnostic): boolean {
+  const { data } = diag;
+  const other = candidate.data;
+  if (data?.kind === 'unknown-macro') {
+    // Each project's spelling suggestions can differ for the same unknown call.
+    return other?.kind === 'unknown-macro' && data.name === other.name && isDeepStrictEqual(data.nameRange, other.nameRange);
+  }
+  // Both projects must have identified the same missing closer and safe insertion.
+  return isDeepStrictEqual(data, other);
+}
+
 // ---------------------------------------------------------------------------
 // Quick fix: SP100 — Add macro to the project config
 // ---------------------------------------------------------------------------
@@ -188,10 +217,12 @@ function fixUndefinedMacro(
   uri: string,
   diag: SpindleDiagnostic,
   addMacro: MacroConfigAction,
+  canReplace: () => boolean,
 ): CodeAction[] {
   const data = diag.data;
   if (data?.kind !== 'unknown-macro') return [];
-  const actions: CodeAction[] = data.suggestions.map(suggestion => ({
+  const suggestions = data.suggestions.length && canReplace() ? data.suggestions : [];
+  const actions: CodeAction[] = suggestions.map(suggestion => ({
     title: `Change to '{${suggestion}}'`,
     kind: QUICK_FIX,
     diagnosticCodes: [DiagnosticCode.UndefinedMacro],
