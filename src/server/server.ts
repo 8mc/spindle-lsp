@@ -23,6 +23,7 @@ import { loadPlugins } from '../core/plugin/plugin-loader.js';
 import { buildCapabilities } from './capabilities.js';
 import { gateConnection, requestDocumentUri, type Handler, type RegisterRequest } from './story-format-gate.js';
 import { allPlugins } from '../plugins/index.js';
+import { formattingRolesAgree } from '../plugins/format.js';
 import type { PluginContext, SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js';
 import type { Passage } from '../core/types.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
@@ -190,7 +191,8 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
       registeredMethods.add(method);
       register(async (...args) => {
         const uri = requestDocumentUri(method, args[0]);
-        const waitForProjects = method === 'onRenameRequest' || method === 'onCodeAction' || method === 'onExecuteCommand';
+        const waitForProjects = FORMAT_REQUESTS.has(method) || method === 'onRenameRequest' || method === 'onCodeAction'
+          || method === 'onExecuteCommand';
         const trackBuffer = EDIT_REQUESTS.has(method) && (waitForProjects || membershipRefresh !== undefined
           || (uri !== undefined && openingDocuments.has(uri)));
         const editor = () => uri !== undefined
@@ -234,7 +236,12 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
       isSharedPassageSource: (uri, options) => {
         const identity = sourceIdentity(uri);
         return [...projects.values()].some(entry => entry.project !== project
-          && entry.project.hasSharedStorySource(identity, options?.includePendingProjects));
+          && entry.project.hasSharedStorySource(identity, options));
+      },
+      hasFormattingConflict: (uri, text, aliases) => {
+        const identity = sourceIdentity(uri);
+        return [...activeProjects()].some(entry => entry.project !== project
+          && entry.project.hasFormattingConflict(identity, text, aliases));
       },
       hasVariableDeclarationConflict: (passage, name) => {
         const identity = sourceIdentity(passage.uri);
@@ -391,6 +398,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   registerRequest?: RegisterRequest,
   routing?: Pick<PluginContext, 'publishDiagnostics' | 'isSharedPassageSource' | 'hasVariableDeclarationConflict'> & {
     liveDocument(uri: string): TextDocument | undefined;
+    hasFormattingConflict(uri: string, text: string, aliases: CompilerProject['tagAliases']): boolean;
   },
 ) {
   const documents = new Map<string, TextDocument>();
@@ -478,12 +486,16 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   // (diagnostics are emptied in computeDiagnostics).
   const model = workspace;
   const canRunRequest = (method: string, uri?: string) => {
+    if (uri !== undefined && FORMAT_REQUESTS.has(method)) {
+      const text = model.documents.getText(openDocumentUri(uri) ?? uri);
+      if (isSecondarySource(uri) || (text !== undefined && routing?.hasFormattingConflict(uri, text, model.tagAliases))) return false;
+    }
     if (uri !== undefined && model.isDraft(uri)) return model.isSpindleDocument(uri);
     if (method === 'onWorkspaceSymbol') return model.initialized; // Search checks each story's format.
     if (scanError || !model.initialized) return false;
     if (EDIT_REQUESTS.has(method)) {
       if (rescanPending) return false;
-      if (uri !== undefined && (FORMAT_REQUESTS.has(method) || method === 'onPrepareRename') && isSecondarySource(uri)) return false;
+      if (uri !== undefined && method === 'onPrepareRename' && isSecondarySource(uri)) return false;
       if (unreadableStories.size > 0 && RENAME_REQUESTS.has(method)) return false;
     }
     return uri === undefined ? model.isSpindleProject() : model.isSpindleDocument(uri);
@@ -840,7 +852,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
 
   function updateFileDraft(doc: TextDocument, identity: string): void {
     const path = uriToFsPath(doc.uri);
-    if (registerRequest === undefined && compilerPaths && isAbsolute(path) && !compilerPaths.has(uriToFsPath(identity))
+    if (compilerPaths && isAbsolute(path) && !compilerPaths.has(uriToFsPath(identity))
       && (isTweeFile(path) || isTweeLanguage(doc.languageId)) && belongsToModel(path, true)) {
       fileDrafts.add(doc.uri);
     } else {
@@ -931,12 +943,12 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     const previous = unreadableStories.get(uri);
     unreadableStories.delete(uri);
     const story = isStorySource(fsPath);
+    const encoding = compilerPaths?.has(fsPath) ? 'utf16-bom' : 'utf8';
     try {
       if (!story) {
-        const compilerScript = compilerPaths?.get(fsPath) === 'script';
-        return routing?.liveDocument(uri)?.getText() ?? readRegularFile(fsPath, undefined, compilerScript);
+        return routing?.liveDocument(uri)?.getText() ?? readRegularFile(fsPath, undefined, encoding);
       }
-      const text = readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject));
+      const text = readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject), encoding);
       // A skipped source can still contain references the compiler will load.
       if (text === undefined) unreadableStories.set(uri, 'references');
       return text;
@@ -976,8 +988,15 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return workspaceRoot !== undefined && (!workspace.initialized || rescanPending) && isAbsolute(uriToFsPath(identity));
   }
 
-  function hasSharedStorySource(identity: string, includePendingProjects = false): boolean {
-    if (includePendingProjects && hasPendingStorySource(identity)) return true;
+  function hasSharedStorySource(identity: string, options?: Parameters<NonNullable<PluginContext['isSharedPassageSource']>>[1]): boolean {
+    if (options?.includePendingProjects && hasPendingStorySource(identity)) return true;
+    const name = options?.existingLinkTarget;
+    if (name !== undefined) {
+      if (!usesStorySource(identity)) return false;
+      // Unsaved passage names can shift generated destinations during media allocation.
+      return !!scanError || !workspace.isSpindleProject() || unreadableStories.size > 0
+        || workspace.refreshMediaDestinations() !== undefined || workspace.hasPassageDestination(name);
+    }
     if (scanError) return false;
     if (workspace.isCompilerStorySource(identity)) return true;
     const uri = editorUris.get(identity) ?? identity;
@@ -985,6 +1004,21 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     // A standalone view of the edited file has no separate story sources to update.
     return [...unreadableStories.keys(), ...workspace.passages.getDocumentUris()]
       .some(other => other !== identity && other !== uri && !workspace.isDraft(other));
+  }
+
+  function usesStorySource(identity: string): boolean {
+    const path = uriToFsPath(identity);
+    if (compilerPaths?.get(path) === 'story') return true;
+    const uri = editorUris.get(identity) ?? identity;
+    return workspaceRoot !== undefined && workspace.documents.has(uri) && !workspace.isDraft(uri) && !workspace.isMacroSource(uri);
+  }
+
+  function hasFormattingConflict(identity: string, text: string, aliases: CompilerProject['tagAliases']): boolean {
+    if (hasPendingStorySource(identity)) return true;
+    if (!usesStorySource(identity)) return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) ?? false;
+    const uri = editorUris.get(identity) ?? identity;
+    return !!scanError || !workspace.isSpindleDocument(uri) || workspace.isLegacyFormatSource(uri)
+      || !formattingRolesAgree(text, aliases, workspace.tagAliases);
   }
 
   function hasVariableDeclarationConflict(identity: string, passage: Passage, name: string): boolean {
@@ -1231,7 +1265,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, openDocument, ownedDocument, refreshOpenSource,
     watched, shutdown, retire, ready: initialScan,
     acceptsDocument: (doc: TextDocument) => !!scanError || isModelDocument(doc, sourceIdentity(doc.uri)),
-    hasSharedStorySource, hasVariableDeclarationConflict,
+    hasSharedStorySource, hasVariableDeclarationConflict, hasFormattingConflict,
     isCompilerMember: (path: string) => compilerPaths?.has(path) && !compilerProject?.implicitSources
       && realProjectRoot !== undefined && findProjectRoot(realProjectRoot) === realProjectRoot
       && isRegularFile(resolve(realProjectRoot, COMPILER_CONFIG_FILENAME)),

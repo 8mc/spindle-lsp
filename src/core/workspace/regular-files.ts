@@ -5,6 +5,10 @@ import { TextDecoder } from 'node:util';
 import { preserveFileAttributes } from './file-attributes.js';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+// Only the C1 byte range differs from Latin-1. Use the WHATWG mapping even
+// on Node builds whose TextDecoder treats the Windows-1252 label as Latin-1.
+const windows1252C1 = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
+export type TextEncoding = 'utf8' | 'utf16-bom' | 'compiler-twee';
 
 /** Check discovery candidates without excluding directories during traversal. */
 export function isRegularFile(path: string): boolean {
@@ -21,30 +25,36 @@ export function isRegularFile(path: string): boolean {
  * the descriptor; fstat and read then refer to the same opened file.
  * Explicit file symlinks retain the caller's opt-in behavior.
  */
-export function readRegularFile(path: string, inspectInvalidUtf8?: (bytes: Buffer) => void, allowUtf16 = false): string {
+export function readRegularFile(path: string, inspectInvalidUtf8?: (bytes: Buffer) => void, encoding?: TextEncoding): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
-    return readRegularDescriptor(fd, path, inspectInvalidUtf8, allowUtf16);
+    return readRegularDescriptor(fd, path, inspectInvalidUtf8, encoding);
   } finally {
     closeSync(fd);
   }
 }
 
-function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (bytes: Buffer) => void, allowUtf16 = false): string {
+function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (bytes: Buffer) => void, encoding: TextEncoding = 'utf8'): string {
   if (!fstatSync(fd).isFile()) throw new Error(`Expected a regular file: ${path}`);
   const bytes = readFileSync(fd);
   let decoder = utf8;
   // Compiler-selected text sources can start with a UTF-16 BOM. Preserve the
-  // decoded line endings for source positions and reject the UTF-32LE BOM.
-  if (allowUtf16 && bytes.length >= 2) {
+  // decoded line endings for source positions and reject UTF-32 signatures.
+  if (encoding !== 'utf8' && bytes.length >= 2) {
+    const signature = bytes.length >= 4 ? bytes.readUInt32BE(0) : undefined;
+    if (signature === 0xfffe0000 || signature === 0x0000feff) throw new Error(`Unsupported UTF-32 in ${path}`);
     const bom = bytes.readUInt16BE(0);
-    if (bom === 0xfeff || (bom === 0xfffe && (bytes.length < 4 || bytes.readUInt16BE(2) !== 0))) {
+    if (bom === 0xfeff || bom === 0xfffe) {
       decoder = new TextDecoder(bom === 0xfeff ? 'utf-16be' : 'utf-16le', { fatal: true });
     }
   }
   try {
     return decoder.decode(bytes);
   } catch (error) {
+    // Twee-ts uses Windows-1252 for malformed UTF-8 without a UTF-16 BOM.
+    if (decoder === utf8 && encoding === 'compiler-twee') {
+      return bytes.toString('latin1').replace(/[\x80-\x9f]/g, byte => windows1252C1[byte.charCodeAt(0) - 0x80]);
+    }
     if (decoder === utf8) inspectInvalidUtf8?.(bytes);
     throw new Error(`Invalid ${decoder.encoding.toUpperCase()} in ${path}`, { cause: error });
   }

@@ -69,10 +69,12 @@ async function filterDiscoveredFiles(
 /** Read in compiler source order before analysis or writes; failures retain their path. */
 export function readFileContents(files: readonly string[], compilerProject?: CompilerProject): Map<string, string> {
   // HTML reports use an anchor. The compiler has already decoded the import.
-  return new Map([...files].sort(compareSourcePaths).map(file => [
-    file, isCompilerHtmlSource(compilerProject, file) ? '' : readRegularFile(file, undefined,
-      compilerProject?.sources?.has(file)),
-  ]));
+  return new Map([...files].sort(compareSourcePaths).map(file => {
+    if (isCompilerHtmlSource(compilerProject, file)) return [file, ''];
+    const kind = compilerProject?.sources?.get(file);
+    const encoding = kind === 'story' ? 'compiler-twee' : kind === 'script' ? 'utf16-bom' : 'utf8';
+    return [file, readRegularFile(file, undefined, encoding)];
+  }));
 }
 
 /** Resolve overlapping CLI arguments once, using the same policy as MCP. */

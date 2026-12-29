@@ -448,6 +448,11 @@ export class WorkspaceModel extends EventEmitter {
     return [...this.effectiveStory().passages.values()].filter(passage => 'uri' in passage);
   }
 
+  hasPassageDestination(name: string): boolean {
+    const passage = this.effectiveStory().passages.get(name) ?? this.compilerMedia.find(passage => passage.name === name);
+    return passage !== undefined && isRuntimePassage(passage);
+  }
+
   getPassageDestinations() {
     const passages = this.effectiveStory().passages;
     return [...passages.values(), ...this.compilerMedia.filter(passage => !passages.has(passage.name))].filter(isRuntimePassage);
