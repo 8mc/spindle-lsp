@@ -11,7 +11,7 @@ export async function createBatchWorkspace(
   contents: Map<string, string>,
   projectConfig?: SpindleProjectConfig,
   cwd?: string,
-  options?: { selectedPaths?: ReadonlyMap<string, string>; project?: BatchProject; checkCompilerEncodings?: boolean },
+  options?: { selectedPaths?: ReadonlyMap<string, string>; project?: BatchProject },
 ): Promise<WorkspaceModel> {
   const { root, compilerProject, standalone } = options?.project
     ?? await resolveBatchProject(files, cwd, options?.selectedPaths);
@@ -29,7 +29,7 @@ export async function createBatchWorkspace(
     // Configure macros before initialization builds markup and usage indices.
     workspace.macros.loadConfig(config.macros);
     const sources = new Map(contents);
-    if (!standalone) await addProjectSources(sources, root, compilerProject, options?.checkCompilerEncodings);
+    if (!standalone) await addProjectSources(sources, root, compilerProject);
     workspace.initialize(sources);
     return workspace;
   } catch (error) {

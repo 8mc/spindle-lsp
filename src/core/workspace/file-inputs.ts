@@ -71,8 +71,7 @@ export function readFileContents(files: readonly string[], compilerProject?: Com
   // HTML reports use an anchor. The compiler has already decoded the import.
   return new Map([...files].sort(compareSourcePaths).map(file => {
     if (isCompilerHtmlSource(compilerProject, file)) return [file, ''];
-    const kind = compilerProject?.sources?.get(file);
-    const encoding = kind === 'story' ? 'compiler-twee' : kind === 'script' ? 'utf16-bom' : 'utf8';
+    const encoding = compilerProject?.sources?.has(file) ? 'compiler' : 'utf8';
     return [file, readRegularFile(file, undefined, encoding)];
   }));
 }

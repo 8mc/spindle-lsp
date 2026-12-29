@@ -132,7 +132,7 @@ export async function runCheck(args: string[]): Promise<number> {
   let workspace;
   try {
     workspace = await createBatchWorkspace(uniqueFiles, fileContents, explicitConfig, cwd, {
-      selectedPaths: inputs.selected, project: inputs.project, checkCompilerEncodings: true,
+      selectedPaths: inputs.selected, project: inputs.project,
     });
 
     // Spindle's rules do not apply to a story in another format: report

@@ -2252,6 +2252,42 @@ describe('Integration: LSP server over stdio', () => {
   });
 
   it.each([
+    ['SP100', '{grete}', { greet: {} }, { greet: {}, greetly: {} }, { grete: {} }, "Change to '{greet}'"],
+    ['SP101', '{box}Hello', { box: { container: true } }, { box: { container: true } }, { box: { container: false } }, 'Insert {/box}'],
+    ['SP101', '{box}{inner}Hello', { box: { container: true }, inner: {} },
+      { box: { container: true }, inner: {} }, { box: { container: true }, inner: { container: true } }, 'Insert {/box}'],
+  ] as const)('offers shared %s edits for %s only when the other project agrees about the macro (#674, #677)',
+    async (code, body, primaryMacros, compatibleMacros, conflictingMacros, title) => {
+      const chapter = `:: Chapter\n${body}\n`;
+      const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+      const story = ':: StoryVariables\n:: Start\n';
+      const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
+      const project = (macros: object) => makeTempWorkspace({
+        'story.tw': story,
+        'twee-ts.config.json': config,
+        'spindle.config.json': JSON.stringify({ macros }),
+      });
+      const primary = project(primaryMacros);
+      const compatible = project(compatibleMacros);
+      const conflicting = project(conflictingMacros);
+      const session = await startLsp(null);
+      const uri = uriFor(shared, 'chapter.tw');
+      const primaryUri = uriFor(primary, 'story.tw');
+      await didOpen(session, primaryUri, story);
+      await documentSymbolNames(session, primaryUri);
+      await didOpen(session, uri, chapter);
+      const diagnostics = await session.waitForDiagnostics(uri, hasCode(code));
+      const titles = async () => (await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+      })).map(action => action.title);
+      await didOpen(session, uriFor(compatible, 'story.tw'), story);
+      expect(await titles()).toContain(title);
+      await didOpen(session, uriFor(conflicting, 'story.tw'), story);
+      expect(await titles()).not.toContain(title);
+      if (code === 'SP100') expect(await titles()).toContain("Add 'grete' to spindle.config.json");
+    });
+
+  it.each([
     ['$', '%', 'StoryVariables', 'StoryTransients', 'SP200'],
     ['%', '$', 'StoryTransients', 'StoryVariables', 'SP203'],
   ])('checks shared %s declarations against the other project’s %s namespace (#649)',
@@ -2368,6 +2404,32 @@ describe('Integration: LSP server over stdio', () => {
       expect(definition).toBeNull();
       expect(session.log()).toContain('story format "SugarCube" is not Spindle');
     }
+    expect(session.errors).toEqual([]);
+  });
+
+  it('indexes compiler-selected Windows-1252 Twee and JavaScript from disk (#675, #676)', async () => {
+    const story = ':: Start\n[[Café]] {hello} {unknownMacro}\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["meta.tw","story.tw","macro.js"]}',
+      'story.tw': story,
+    });
+    writeFileSync(join(dir, 'meta.tw'), ':: StoryData\n{"format":"Spindle"}\n:: StoryVariables\n:: Café\n', 'latin1');
+    writeFileSync(join(dir, 'macro.js'), '/* Café */\nStory.defineMacro({name:"hello"});', 'latin1');
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP100'));
+    expect(diagnostics).toEqual([expect.objectContaining({ code: 'SP100', message: expect.stringContaining('{unknownMacro}') })]);
+    expect(await session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri }, position: { line: 1, character: 3 },
+    })).toMatchObject({ uri: uriFor(dir, 'meta.tw'), range: { start: { line: 3 } } });
+    const rename = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 1, character: 3 }, newName: 'Hall',
+    });
+    expect(rename.changes).toMatchObject({
+      [uri]: [expect.objectContaining({ newText: 'Hall' })],
+      [uriFor(dir, 'meta.tw')]: [expect.objectContaining({ newText: 'Hall' })],
+    });
     expect(session.errors).toEqual([]);
   });
 
@@ -3789,9 +3851,9 @@ describe('Integration: LSP server over stdio', () => {
     expect(await symbols()).toBeNull();
   });
 
-  it('refuses partial renames while a compiler story source is skipped (#524)', async () => {
+  it('refuses partial renames while a workspace story source is skipped (#524)', async () => {
     const dir = makeTempWorkspace({
-      'twee-ts.config.json': '{"sources":["story.tw","legacy.tw"]}',
+      'package.json': '{}',
       'story.tw': '::  Start\n:: Target\n',
     });
     const legacy = ':: Legacy\nCafé [[Target]]\n';

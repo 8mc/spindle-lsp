@@ -8,7 +8,7 @@ const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 // Only the C1 byte range differs from Latin-1. Use the WHATWG mapping even
 // on Node builds whose TextDecoder treats the Windows-1252 label as Latin-1.
 const windows1252C1 = '€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ';
-export type TextEncoding = 'utf8' | 'utf16-bom' | 'compiler-twee';
+export type TextEncoding = 'utf8' | 'compiler';
 
 /** Check discovery candidates without excluding directories during traversal. */
 export function isRegularFile(path: string): boolean {
@@ -52,7 +52,7 @@ function readRegularDescriptor(fd: number, path: string, inspectInvalidUtf8?: (b
     return decoder.decode(bytes);
   } catch (error) {
     // Twee-ts uses Windows-1252 for malformed UTF-8 without a UTF-16 BOM.
-    if (decoder === utf8 && encoding === 'compiler-twee') {
+    if (decoder === utf8 && encoding === 'compiler') {
       return bytes.toString('latin1').replace(/[\x80-\x9f]/g, byte => windows1252C1[byte.charCodeAt(0) - 0x80]);
     }
     if (decoder === utf8) inspectInvalidUtf8?.(bytes);
