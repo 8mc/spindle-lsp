@@ -275,6 +275,43 @@ it('uses Windows-1252 StoryData when formatting a UTF-8 chapter (#675)', async (
   expect(readFileSync(join(directory, 'meta.tw'))).toEqual(meta);
 });
 
+it('skips Windows-1252 Twee 2 files while formatting a mixed compiler batch (#681)', async () => {
+  const legacy = Buffer.from(':: Café [widget] <100,200>\n{widget "panel"}{@children}{/widget}\n', 'latin1');
+  const story = '::  Start\n{panel}\nChapter\n{/panel}\n';
+  const formatted = ':: Start\n{panel}\n  Chapter\n{/panel}\n';
+  const storyPath = join(directory, 'story.tw');
+  const legacyPath = join(directory, 'legacy.tw2');
+  const skipped = 'Skipped Twee 2 sources';
+  writeFileSync(legacyPath, legacy);
+  writeFileSync(storyPath, story);
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["legacy.tw2","story.tw"]}');
+
+  const checked = cli('format', '--check');
+  expect(checked.status, checked.stderr).toBe(1);
+  expect(checked.stdout).toContain('story.tw');
+  expect(checked.stderr).toContain(skipped);
+  expect(readFileSync(storyPath, 'utf8')).toBe(story);
+  const written = cli('format');
+  expect(written.status, written.stderr).toBe(0);
+  expect(written.stderr).toContain(skipped);
+  expect(readFileSync(storyPath, 'utf8')).toBe(formatted);
+  expect(readFileSync(legacyPath)).toEqual(legacy);
+
+  writeFileSync(storyPath, story);
+  await withMcp(async client => {
+    const check = await client.callTool({ name: 'spindle_format_check', arguments: {} });
+    expect(check.isError).toBeFalsy();
+    expect(JSON.stringify(check.content)).toContain(skipped);
+    expect(JSON.parse((check.content as { text: string }[])[0].text).needsFormatting).toEqual(['story.tw']);
+    expect(readFileSync(storyPath, 'utf8')).toBe(story);
+    const write = await client.callTool({ name: 'spindle_format', arguments: {} });
+    expect(write.isError).toBeFalsy();
+    expect(JSON.stringify(write.content)).toContain(skipped);
+  });
+  expect(readFileSync(storyPath, 'utf8')).toBe(formatted);
+  expect(readFileSync(legacyPath)).toEqual(legacy);
+});
+
 it('identifies malformed compiler-selected UTF-16 stories in check errors', async () => {
   const broken = join(directory, 'broken.tw');
   writeFileSync(broken, Buffer.from([0xff, 0xfe, 0x3a]));

@@ -1,10 +1,9 @@
 import { writeFormattedFile } from '../core/workspace/regular-files.js';
-import { pathToFileURL } from 'node:url';
 import { parseArgs as parseNodeArgs } from 'node:util';
-import { resolveInputTargets, readFileContents, relativeTo } from '../core/workspace/file-inputs.js';
+import { resolveInputTargets, relativeTo } from '../core/workspace/file-inputs.js';
 import { formattingSourcePath } from '../core/workspace/compiler-project.js';
 
-import { buildProjectFormatContext, formatDocument, LEGACY_FORMAT_NOTE } from '../plugins/format.js';
+import { readFormattingBatch, formatDocument, LEGACY_FORMAT_NOTE } from '../plugins/format.js';
 import { skippedFormatNote } from '../core/workspace/story-format.js';
 import { unsupportedVersionMessage } from '../core/workspace/spindle-version.js';
 import { escapeTerminalText } from './terminal-text.js';
@@ -56,18 +55,12 @@ async function formatBatch(args: string[]): Promise<number> {
   const cwd = process.cwd();
 
   const { selected, project } = await resolveInputTargets(options.patterns, cwd, true);
-  const uniqueFiles = [...selected.keys()];
-  const texts = readFileContents(uniqueFiles);
-
-  if (uniqueFiles.length === 0) {
+  if (selected.size === 0) {
     console.log('No files found');
     return 0;
   }
 
-  const contents = new Map([...texts].map(([path, text]) => [pathToFileURL(path).href, text]));
-  const { format: storyFormat, target, isBlock, tagAliases, legacyFiles } = await buildProjectFormatContext(
-    uniqueFiles, contents, cwd, { selectedPaths: selected, project },
-  );
+  const { texts, context: { format: storyFormat, target, isBlock, tagAliases }, skippedLegacy } = await readFormattingBatch(selected, project, cwd);
   // The project's effective StoryData authorizes formatting, even for a subset.
   if (!storyFormat.isSpindle) {
     console.error(escapeTerminalText(skippedFormatNote(storyFormat)));
@@ -77,7 +70,7 @@ async function formatBatch(args: string[]): Promise<number> {
   // Spindle reads the markup by the rules of its release: say so when the
   // project's is older than the one this formatter follows
   if (!target.supported) console.error(escapeTerminalText(`Warning: ${unsupportedVersionMessage(target)}`));
-  if (legacyFiles.size > 0) console.error(LEGACY_FORMAT_NOTE);
+  if (skippedLegacy) console.error(LEGACY_FORMAT_NOTE);
 
   const formatOpts = { isBlock, tagAliases, maxLineLength: options.maxLineLength ?? undefined };
 
@@ -85,7 +78,6 @@ async function formatBatch(args: string[]): Promise<number> {
   let failed = false;
 
   for (const [filePath, text] of texts) {
-    if (legacyFiles.has(filePath)) continue;
     const selectedPath = selected.get(filePath)!;
     try {
       const formatted = await formatDocument(text, {

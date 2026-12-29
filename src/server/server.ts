@@ -759,7 +759,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       try {
         const path = uriToFsPath(uri);
         if (!isAbsolute(path)) return undefined;
-        const disk = TextDocument.create(uri, active.languageId, 0, readRegularFile(path));
+        const disk = TextDocument.create(uri, active.languageId, 0, readRegularFile(path, undefined, diskSourceEncoding(path)));
         const prefix = { start: { line: 0, character: 0 }, end: { line: position.line + 1, character: 0 } };
         if (disk.getText(prefix) === active.getText(prefix)) return editor;
       } catch {
@@ -939,11 +939,15 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return kind ? kind === 'story' : isTweeFile(fsPath);
   }
 
+  function diskSourceEncoding(path: string) {
+    return compilerPaths?.has(path) ? 'compiler' : 'utf8';
+  }
+
   function readDiskSource(uri: string, fsPath: string): string | undefined {
     const previous = unreadableStories.get(uri);
     unreadableStories.delete(uri);
     const story = isStorySource(fsPath);
-    const encoding = compilerPaths?.has(fsPath) ? 'compiler' : 'utf8';
+    const encoding = diskSourceEncoding(fsPath);
     try {
       if (!story) {
         return routing?.liveDocument(uri)?.getText() ?? readRegularFile(fsPath, undefined, encoding);

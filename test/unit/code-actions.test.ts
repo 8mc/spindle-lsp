@@ -185,6 +185,33 @@ describe('computeCodeActions on the diagnostics of the tooling API', () => {
     expect(fixed).toEqual([]);
   });
 
+  it.each([
+    ['{iff true}Body{/iff}', '{if true}Body{/if}'],
+    ['{iff true}{if true}Inner{/if}{else}Other{/IFF}', '{if true}{if true}Inner{/if}{else}Other{/if}'],
+    ['{if true}{iff true}Inner{/iff}{/if}', '{if true}{if true}Inner{/if}{/if}'],
+    ['{iff true}Body{/if}', '{if true}Body{/if}'],
+  ])('fixes the whole misspelled block in %s (#682)', (body, expected) => {
+    const prefix = ':: StoryVariables\r\n:: Start\r\n';
+    const ws = createWorkspace({ name: 'test.tw', content: prefix + body });
+    try {
+      const diagnostics = computeDiagnostics(uri, ws).filter(d => d.code === 'SP100');
+      expect(diagnostics).toHaveLength(1);
+      expect(applyAndDiagnose(ws, uri, diagnostics, "Change to '{if}'")).toEqual([]);
+      expect(ws.documents.getText(uri)).toBe(prefix + expected);
+    } finally { ws.dispose(); }
+  });
+
+  it.each(['{iff true}Body', '{if true}{iff true}Body{/if}', '{iff true}{if true}Body{/iff}{/if}',
+    '{button "{iff true}Label"}Body{/button}'])
+    ('withholds a block spelling that would remain malformed in %s (#682)', body => {
+      const ws = createWorkspace({ name: 'test.tw', content: `${vars}:: Start\n${body}` });
+      try {
+        const diagnostics = computeDiagnostics(uri, ws).filter(d => d.code === 'SP100');
+        expect(diagnostics).toHaveLength(1);
+        expect(computeCodeActions(uri, diagnostics, ws).map(action => action.title)).not.toContain("Change to '{if}'");
+      } finally { ws.dispose(); }
+    });
+
   it('closes an unclosed block where the passage ends (SP101)', () => {
     const ws = createWorkspace({ name: 'test.tw', content: `${vars}:: Start\n{if $x}\none\n\n:: Other\ntwo\n` });
     const sp101 = computeDiagnostics(uri, ws).filter(d => d.code === 'SP101');

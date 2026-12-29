@@ -7,8 +7,9 @@ import { requestedDocumentUri, type SpindlePlugin, type PluginContext } from '..
 import { formatPassage } from '@rohal12/spindle/tooling';
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import { createBatchWorkspace } from '../core/workspace/batch-workspace.js';
-import { resolvePassageTags, type TagAliases } from '../core/workspace/compiler-project.js';
-import type { BatchProject } from '../core/workspace/file-inputs.js';
+import { isLegacyFormattingPath, resolvePassageTags, type TagAliases } from '../core/workspace/compiler-project.js';
+import { readFileContents, type BatchProject } from '../core/workspace/file-inputs.js';
+import { readRegularFile } from '../core/workspace/regular-files.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import type { SpindleTarget } from '../core/workspace/spindle-version.js';
 import { macroTokens } from '../core/markup/tokens.js';
@@ -34,6 +35,21 @@ export interface FormatOptions {
 }
 
 export const LEGACY_FORMAT_NOTE = 'Skipped Twee 2 sources to preserve their passage headers.';
+
+/** Keep legacy sources in the project snapshot while limiting writes to modern UTF-8 files. */
+export async function readFormattingBatch(selected: ReadonlyMap<string, string>, project: BatchProject, cwd: string) {
+  const candidates: string[] = [];
+  const legacyFiles: string[] = [];
+  for (const [file, path] of selected) {
+    const legacy = isLegacyFormattingPath(file, path, project.compilerProject);
+    (legacy ? legacyFiles : candidates).push(file);
+  }
+  const texts = readFileContents(candidates);
+  const contents = new Map([...texts].map(([file, text]) => [pathToFileURL(file).href, text]));
+  for (const file of legacyFiles) contents.set(pathToFileURL(file).href, readRegularFile(file, undefined, 'compiler'));
+  const context = await buildProjectFormatContext([...selected.keys()], contents, cwd, { selectedPaths: selected, project });
+  return { texts, context, skippedLegacy: legacyFiles.length > 0 };
+}
 
 // ---------------------------------------------------------------------------
 // Patterns
@@ -64,7 +80,7 @@ export async function buildProjectFormatContext(
   contents: Map<string, string>,
   cwd = process.cwd(),
   options?: { project: BatchProject; selectedPaths: ReadonlyMap<string, string> },
-): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean; tagAliases?: TagAliases; legacyFiles: ReadonlySet<string> }> {
+): Promise<{ format: StoryFormat; target: SpindleTarget; isBlock: (name: string) => boolean; tagAliases?: TagAliases }> {
   // The selector limits writes, while sibling stories still define effective roles.
   const workspace = await createBatchWorkspace(files, contents, undefined, cwd, options);
   try {
@@ -73,7 +89,6 @@ export async function buildProjectFormatContext(
       target: workspace.target,
       isBlock: snapshotIsBlock(workspace),
       tagAliases: workspace.tagAliases,
-      legacyFiles: new Set(files.filter(path => workspace.isLegacyFormatSource(pathToFileURL(path).href))),
     };
   } finally {
     workspace.dispose();

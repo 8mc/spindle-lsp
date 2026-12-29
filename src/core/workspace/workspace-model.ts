@@ -24,7 +24,7 @@ import type { SpindleTarget } from './spindle-version.js';
 import type { StoryFormat } from './story-format.js';
 import type { Passage } from '../types.js';
 import { isRuntimePassage } from '../parsing/passage-parser.js';
-import { allocateMediaDestinations, formattingSourcePath, isCompilerHtmlSource, mediaStoryKey, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
+import { allocateMediaDestinations, formattingSourcePath, isCompilerHtmlSource, isLegacyFormattingPath, mediaStoryKey, usesTwee2, type CompilerProject, type TagAliases } from './compiler-project.js';
 import { effectiveStorySources, type ImportedPassage, type StoryPassage, type StorySource } from './story-sources.js';
 import supplements from '../../macro-supplements.json' with { type: 'json' };
 
@@ -361,9 +361,9 @@ export class WorkspaceModel extends EventEmitter {
 
   isLegacyFormatSource(uri: string): boolean {
     const disk = this.diskUri(uri);
-    return this.usesTwee2(uri)
-      || usesTwee2(this.sourcePaths?.get(uri) ?? this.formattingPath(uri))
-      || (disk.startsWith('file:') && usesTwee2(fileURLToPath(disk)));
+    const path = disk.startsWith('file:') ? fileURLToPath(disk) : disk;
+    const selected = this.sourcePaths?.get(uri) ?? this.formattingPath(uri);
+    return isLegacyFormattingPath(path, selected, this.isDraft(uri) ? undefined : this.compilerProject);
   }
 
   /** Share one allocation between diagnostics and requests for this revision. */
