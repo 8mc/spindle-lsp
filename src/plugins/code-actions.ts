@@ -47,6 +47,8 @@ export interface CodeActionOptions {
   hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
   /** Rewritten passage characters to validate eagerly per project; selection uses Infinity. */
   passageEditBudget?: number;
+  /** Match the published message when a legacy client drops diagnostic data. */
+  allowMissingDiagnosticData?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -143,11 +145,13 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
     return deferred ? 'deferred' : edit;
   };
 
-  for (const diag of diagnostics) {
+  for (const requested of diagnostics) {
     // Client diagnostic data can still contain positions from an earlier
     // publication, even when the editor has moved the visible range.
-    const fresh = byIdentity.get(diagnosticIdentity(diag))?.find(candidate => isDeepStrictEqual(candidate.range, diag.range)
-      && isDeepStrictEqual(candidate.data, diag.data));
+    const missingData = options.allowMissingDiagnosticData && requested.data === undefined;
+    const fresh = byIdentity.get(diagnosticIdentity(requested))?.find(candidate => isDeepStrictEqual(candidate.range, requested.range)
+      && (missingData ? candidate.message === requested.message : isDeepStrictEqual(candidate.data, requested.data)));
+    const diag = missingData && fresh ? fresh : requested;
     // SP202 uses no saved location or data: its fix derives the owner and
     // verifies the missing declaration from the current complete workspace.
     if (!fresh && diag.code !== DiagnosticCode.NoStoryVariables) continue;
@@ -704,13 +708,14 @@ export const codeActionsPlugin: SpindlePlugin = {
   initialize(ctx: PluginContext) {
     const isCurrentTarget = ctx.isCurrentEditTarget ?? (() => true);
     const literals = supportsCodeActionLiterals(ctx.clientCapabilities);
-    const compute = (uri: string, diagnostics: SpindleDiagnostic[], passageEditBudget?: number) =>
+    const compute = (uri: string, diagnostics: SpindleDiagnostic[],
+      options: Pick<CodeActionOptions, 'passageEditBudget' | 'allowMissingDiagnosticData'>) =>
       computeCodeActions(uri, diagnostics, ctx.workspace, {
         workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
         openDocument: ctx.openDocument,
         isSharedPassageSource: ctx.isSharedPassageSource,
         hasVariableDeclarationConflict: ctx.hasVariableDeclarationConflict,
-        passageEditBudget,
+        ...options,
       });
     const canApply = (action: CodeAction, canEdit: (uri: string) => boolean) =>
       (!action.createFile || ctx.canCreateFile) && action.edits.every(edit => canEdit(edit.uri));
@@ -720,7 +725,7 @@ export const codeActionsPlugin: SpindlePlugin = {
       const [uri, diagnostic, title] = params.arguments ?? [];
       if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)
         || !isCurrentTarget(uri)) return null;
-      const action = compute(uri, [diagnostic], Infinity).find(action => action.title === title);
+      const action = compute(uri, [diagnostic], { passageEditBudget: Infinity }).find(action => action.title === title);
       if (action && canApply(action, isCurrentTarget)) {
         await ctx.connection.workspace.applyEdit(codeActionEdit(action, ctx.documentVersion));
       }
@@ -756,7 +761,10 @@ export const codeActionsPlugin: SpindlePlugin = {
         });
 
       // Clients without server-applied edits need complete direct edits.
-      const actions = compute(uri, diagnostics, ctx.canApplyEdit ? undefined : Infinity);
+      const actions = compute(uri, diagnostics, {
+        passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
+        allowMissingDiagnosticData: !literals && ctx.clientCapabilities?.textDocument?.publishDiagnostics?.dataSupport !== true,
+      });
       const currentTargets = new Map([[uri, true]]);
       const canEdit = (uri: string) => {
         const current = currentTargets.get(uri) ?? isCurrentTarget(uri);

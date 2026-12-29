@@ -973,7 +973,8 @@ describe('Integration: LSP server over stdio', () => {
       await didOpen(session, uri, story);
       const [diagnostic] = await session.waitForDiagnostics(uri, hasCode('SP300'));
       return session.conn.sendRequest<Array<Command | CodeAction>>('textDocument/codeAction', {
-        textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+        textDocument: { uri }, range: diagnostic.range,
+        context: { diagnostics: [session === legacy ? { ...diagnostic, data: undefined } : diagnostic] },
       });
     };
     const title = "Change to 'Hall'";
