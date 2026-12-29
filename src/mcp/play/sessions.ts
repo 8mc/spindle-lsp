@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { glob } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { hasMagic } from 'glob';
 
 import type {
   Observation,
@@ -100,8 +99,8 @@ export async function loadPlay(
 async function runtimeNote(storyPath: string, runtime: string | undefined): Promise<string[]> {
   if (runtime === undefined) return [];
   const stat = statSync(storyPath, { throwIfNoEntry: false });
-  let directory: string | undefined = stat?.isDirectory() ? storyPath : dirname(storyPath);
-  if (!stat && hasMagic(storyPath, { magicalBraces: true })) directory = await globProjectDirectory(storyPath);
+  // The resolver has already accepted the path, which may be a glob.
+  const directory = stat ? (stat.isDirectory() ? storyPath : dirname(storyPath)) : await globProjectDirectory(storyPath);
   const installed = directory === undefined ? undefined : readInstalledSpindleVersion(directory);
   if (installed === undefined || installed === runtime) return [];
   return [

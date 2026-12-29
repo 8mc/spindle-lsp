@@ -188,7 +188,11 @@ Hello.
     }
   });
 
-  it.each(['demo', '*'])('notes the story runtime mismatch for a project directory matched by %s (#687)', async projectSelector => {
+  it.each([
+    ['demo', 'story.twee'],
+    ['*', '*.twee'],
+    ['dem[o]', 'story.twee'],
+  ])('notes the story runtime mismatch for %s/src/%s (#687)', async (projectSelector, fileSelector) => {
     const directory = mkdtempSync(join(tmpdir(), 'spindle-play-project-'));
     try {
       const project = join(directory, 'stories', 'demo');
@@ -205,7 +209,6 @@ Hello.
       mkdirSync(join(project, 'src'));
       copyFileSync(fixture, join(project, 'src', 'story.twee'));
       const { call } = await connect();
-      const fileSelector = projectSelector === '*' ? '*.twee' : 'story.twee';
       const result = await call('spindle_play_start', { story: join(directory, 'stories', projectSelector, 'src', fileSelector) });
       expect(result.isError, result.content[0].text).toBeFalsy();
       const note = `The project has Spindle 0.60.0 installed; spindle_play runs the story on Spindle ${runtimeVersion}, the copy spindle-lsp ships with.`;
