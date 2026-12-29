@@ -120,7 +120,8 @@ async function globProjectDirectory(pattern: string): Promise<string | undefined
     project = root;
     directory ??= dir;
   }
-  return directory;
+  // A resolver can accept a literal path even when there is no local match.
+  return directory ?? dirname(pattern);
 }
 
 export interface PlaySessionsOptions {
