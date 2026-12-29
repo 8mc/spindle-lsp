@@ -19,7 +19,7 @@ import {
   type Diagnostic as LspDiagnostic,
 } from 'vscode-languageserver/node';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { CodeAction, CodeLens, CompletionItem, DidChangeWatchedFilesRegistrationOptions, DocumentLink, DocumentSymbol, FileSystemWatcher, Hover, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
+import type { CodeAction, Command, CodeLens, CompletionItem, DidChangeWatchedFilesRegistrationOptions, DocumentLink, DocumentSymbol, FileSystemWatcher, Hover, InitializeResult, InlayHint, Location, RegistrationParams, SignatureHelp, SymbolInformation, TextEdit, WorkspaceEdit } from 'vscode-languageserver';
 import { WorkspaceModel } from '../../src/core/workspace/workspace-model.js';
 import { TWEE_SOURCE_GLOB } from '../../src/core/workspace/compiler-project.js';
 import { computeDiagnostics } from '../../src/plugins/diagnostics.js';
@@ -651,6 +651,7 @@ interface PublishedDiagnostics {
 
 interface LspSession {
   conn: MessageConnection;
+  capabilities: InitializeResult['capabilities'];
   publishes: PublishedDiagnostics[];
   watchers: FileSystemWatcher[];
   warnings: string[];
@@ -766,10 +767,16 @@ async function startLsp(
   conn.onRequest(() => null);
   conn.listen();
 
-  await conn.sendRequest('initialize', {
+  const initialized = await conn.sendRequest<InitializeResult>('initialize', {
     processId: process.pid,
     rootUri: rootDir === null ? null : pathToFileURL(rootDir).toString(),
-    capabilities,
+    capabilities: {
+      textDocument: {
+        codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } },
+        documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+      },
+      ...capabilities,
+    },
     initializationOptions,
     workspaceFolders: folders?.map(root => ({ uri: pathToFileURL(root).href, name: root })),
   });
@@ -777,6 +784,7 @@ async function startLsp(
 
   const session: LspSession = {
     conn,
+    capabilities: initialized.capabilities,
     publishes,
     watchers,
     warnings,
@@ -950,6 +958,63 @@ describe('Integration: LSP server over stdio', () => {
     await didChangeFull(session, uri, 2, rewritten);
     const remaining = await session.waitForDiagnostics(uri, hasCode('SP300'), mark);
     expect(remaining.filter(d => d.code === 'SP300')).toHaveLength(799);
+  });
+
+  it.each([false, true])('negotiates code action literals and server-applied commands (applyEdit=%s, #692)', async applyEdit => {
+    const story = ':: StoryVariables\n:: Start\n[[Hlal]]\n:: Hall\n';
+    const dir = makeTempWorkspace({ 'story.tw': story });
+    const uri = uriFor(dir, 'story.tw');
+    const legacy = await startLsp(dir, {}, { textDocument: undefined, ...(applyEdit ? { workspace: { applyEdit } } : {}) });
+    expect(legacy.capabilities.codeActionProvider).toBe(true);
+    expect(legacy.capabilities.executeCommandProvider?.commands).toEqual(applyEdit ? ['spindle.applyCodeAction'] : undefined);
+    const modern = await startLsp(dir);
+    expect(modern.capabilities.codeActionProvider).toEqual({ codeActionKinds: ['quickfix'] });
+    const actions = async (session: LspSession) => {
+      await didOpen(session, uri, story);
+      const [diagnostic] = await session.waitForDiagnostics(uri, hasCode('SP300'));
+      return session.conn.sendRequest<Array<Command | CodeAction>>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+      });
+    };
+    const title = "Change to 'Hall'";
+    expect(await actions(modern)).toContainEqual(expect.objectContaining({ title, kind: 'quickfix', edit: expect.any(Object) }));
+    const commands = await actions(legacy);
+    if (!applyEdit) {
+      expect(commands).toEqual([]);
+      return;
+    }
+    const command = commands.find(candidate => candidate.title === title);
+    expect(command).toEqual({ title, command: 'spindle.applyCodeAction', arguments: expect.any(Array) });
+    const edits: WorkspaceEdit[] = [];
+    legacy.conn.onRequest('workspace/applyEdit', ({ edit }: { edit: WorkspaceEdit }) => {
+      edits.push(edit);
+      return { applied: true };
+    });
+    await legacy.conn.sendRequest('workspace/executeCommand', command);
+    expect(edits).toHaveLength(1);
+    const fixed = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), edits[0].changes![uri]);
+    expect(fixed).toBe(story.replace('Hlal', 'Hall'));
+    await didChangeFull(legacy, uri, 2, fixed);
+    await legacy.conn.sendRequest('workspace/executeCommand', command);
+    expect(edits).toHaveLength(1);
+  });
+
+  it.each([undefined, false])('returns navigable flat document symbols (hierarchical=%s, #691)', async hierarchical => {
+    const story = ':: StoryVariables\n$coins = 1\n:: Start\n:: Widgets [widget]\n{widget "card"}Card{/widget}\n';
+    const dir = makeTempWorkspace({ 'story.tw': story });
+    const session = await startLsp(dir, {}, { textDocument: {
+      documentSymbol: { hierarchicalDocumentSymbolSupport: hierarchical },
+    } });
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const symbols = await session.conn.sendRequest<SymbolInformation[]>('textDocument/documentSymbol', { textDocument: { uri } });
+    expect(symbols.map(({ name, containerName, location }) => [name, containerName, location.uri, location.range.start.line])).toEqual([
+      ['StoryVariables', undefined, uri, 0],
+      ['$coins', 'StoryVariables', uri, 1],
+      ['Start', undefined, uri, 2],
+      ['Widgets', undefined, uri, 3],
+      ['card', 'Widgets', uri, 4],
+    ]);
   });
 
   it('enables editor features after ingesting a file above the argument limit and deleting it (#255)', async () => {
@@ -2013,8 +2078,8 @@ describe('Integration: LSP server over stdio', () => {
     const shared = makeTempWorkspace({ 'chapter.tw': chapter });
     const sources = ['story.tw', join(shared, 'chapter.tw')];
     const firstStory = `:: StoryVariables\n:: ${suggestion}\n`;
-    const secondStory = ':: StoryVariables\n:: Hall\n';
-    const secondDisk = generated ? ':: StoryVariables\n' : secondStory;
+    const secondDisk = generated ? ':: StoryVariables\n:: Hall 3\n' : ':: StoryVariables\n:: Hall\n';
+    const secondStory = generated ? secondDisk + ':: Hall\n' : secondDisk;
     const first = makeTempWorkspace({ 'story.tw': firstStory, 'twee-ts.config.json': JSON.stringify({ sources }) });
     const second = makeTempWorkspace({
       'story.tw': secondDisk,
@@ -2048,6 +2113,63 @@ describe('Integration: LSP server over stdio', () => {
     await session.conn.sendRequest('workspace/executeCommand', deferred!);
     expect(applied).toBe(false);
     expect(await actions()).toHaveLength(0);
+  });
+
+  it('clears a closed rootless project’s diagnostics and restores them on reopen (#689)', async () => {
+    const chapter = ':: Chapter\n[[Hall]]\n[[Unknown]]\n';
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
+    const project = (destination: string) => {
+      const story = `:: StoryVariables\n:: ${destination}\n`;
+      const dir = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+      return { uri: uriFor(dir, 'story.tw'), story };
+    };
+    const first = project('Hall');
+    const second = project('Attic');
+    const uri = uriFor(shared, 'chapter.tw');
+    const session = await startLsp(null);
+    await didOpen(session, first.uri, first.story);
+    const brokenLinks = (items: LspDiagnostic[]) => items.filter(item => item.code === 'SP300').length;
+    await session.waitForDiagnostics(uri, items => brokenLinks(items) === 1);
+    await didOpen(session, second.uri, second.story);
+    await session.waitForDiagnostics(uri, items => brokenLinks(items) === 2);
+    const closed = session.publishes.length;
+    await didClose(session, second.uri);
+    await session.waitForDiagnostics(uri, items => brokenLinks(items) === 1, closed);
+    const reopened = session.publishes.length;
+    await didOpen(session, second.uri, second.story);
+    await session.waitForDiagnostics(uri, items => brokenLinks(items) === 2, reopened);
+  });
+
+  it('requires the proposed spelling to resolve in every story sharing the source (#690)', async () => {
+    const chapter = ':: Chapter\n' + '[[Hlal]]\n'.repeat(150) + 'x'.repeat(3_000);
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
+    const story = ':: StoryVariables\n:: Hall\n';
+    const primary = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+    const secondary = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+    const first = uriFor(primary, 'story.tw');
+    const second = uriFor(secondary, 'story.tw');
+    const uri = uriFor(shared, 'chapter.tw');
+    const session = await startLsp(null, {}, { workspace: { applyEdit: true } });
+    await didOpen(session, first, story);
+    await documentSymbolNames(session, first);
+    await didOpen(session, uri, chapter);
+    await didOpen(session, second, story);
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP300'));
+    const actions = async () => (await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostics.at(-1)!.range, context: { diagnostics },
+    })).filter(action => action.title === "Change to 'Hall'");
+    const offered = await actions();
+    expect(offered.some(action => action.edit)).toBe(true);
+    const deferred = offered.findLast(action => action.command)?.command;
+    expect(deferred).toBeDefined();
+    await didChangeFull(session, second, 2, story.replace('Hall', 'Attic'));
+    expect(await actions()).toEqual([]);
+    const applyEdit = vi.fn(() => ({ applied: true }));
+    session.conn.onRequest('workspace/applyEdit', applyEdit);
+    await session.conn.sendRequest('workspace/executeCommand', deferred);
+    expect(applyEdit).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('checks shared formatting against the other compiler roles (agree=%s) (#672)', async agree => {

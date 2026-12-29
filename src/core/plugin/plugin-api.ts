@@ -1,4 +1,4 @@
-import type { ServerCapabilities, Connection, PublishDiagnosticsParams } from 'vscode-languageserver';
+import type { ClientCapabilities, ServerCapabilities, Connection, PublishDiagnosticsParams } from 'vscode-languageserver';
 import type { WorkspaceModel } from '../workspace/workspace-model.js';
 import type { Passage } from '../types.js';
 
@@ -16,7 +16,7 @@ export interface SpindlePlugin {
   id: string;
 
   /** LSP capabilities this plugin contributes. */
-  capabilities: Partial<ServerCapabilities>;
+  capabilities: Partial<ServerCapabilities> | ((client: ClientCapabilities) => Partial<ServerCapabilities>);
 
   /** Called once during server initialization; register handlers here. */
   initialize(context: PluginContext): void;
@@ -32,6 +32,7 @@ export interface PluginContext {
   connection: Connection;
   workspace: WorkspaceModel;
   config: SpindleConfig;
+  clientCapabilities?: ClientCapabilities;
   /** Whether commands can ask this client to apply an edit. */
   canApplyEdit?: boolean;
   /** Whether workspace edits may create a file. */
@@ -48,6 +49,7 @@ export interface PluginContext {
   isCurrentEditTarget?(uri: string): boolean;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
+  diagnosticsActive?(): boolean;
   /** Whether another project uses this source and could be affected by the edit. */
   isSharedPassageSource?(uri: string, options?: {
     includePendingProjects?: boolean;

@@ -1364,9 +1364,11 @@ export const diagnosticsPlugin: SpindlePlugin = {
     // Per-code enable/disable map, e.g. { SP100: false }
     const isEnabled = (d: SpindleDiagnostic) => ctx.config.diagnostics?.[d.code] !== false;
     const publish = ctx.publishDiagnostics ?? (params => ctx.connection.sendDiagnostics(params));
+    const active = ctx.diagnosticsActive ?? (() => true);
     const publishedProblems = new Set<string>();
 
     const publishAll = () => {
+      if (!active()) return;
       for (const uri of ctx.workspace.documents.getUris()) {
         if (ctx.workspace.isMacroSource(uri) && !publishedProblems.has(uri)) continue;
         const diagnostics = computeDiagnostics(uri, ctx.workspace).filter(isEnabled).map(toLspDiagnostic);
@@ -1377,6 +1379,7 @@ export const diagnosticsPlugin: SpindlePlugin = {
     };
 
     ctx.workspace.on('modelReady', () => {
+      if (!active()) return;
       const media = ctx.workspace.isSpindleProject() && ctx.workspace.refreshMediaDestinations();
       if (media) void media.then(publishAll);
       else publishAll();

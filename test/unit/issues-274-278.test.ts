@@ -56,6 +56,7 @@ function lspActions(model: WorkspaceModel, params: CodeActionParams) {
   let handler!: (params: CodeActionParams) => CodeAction[];
   codeActionsPlugin.initialize({
     workspace: model, config: {},
+    clientCapabilities: { textDocument: { codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } } } },
     connection: { onCodeAction(callback: typeof handler) { handler = callback; }, onExecuteCommand() {} } as unknown as Connection,
   });
   return handler(params);

@@ -212,14 +212,19 @@ export class MarkupCursor {
     const { content, at } = this;
     const region = this.regions[0];
     if (region.text) return undefined;
-    const link = region.tokens.find(token => token.type === 'link' && token.start < at && at < token.end);
-    if (link?.type === 'link') {
-      return link.targetStart <= at && at <= link.targetEnd ? { start: link.targetStart, end: link.targetEnd } : undefined;
+    let link = region.tokens.find(token => token.type === 'link' && token.start < at && at < token.end);
+    let offset = 0;
+    if (!link) {
+      const unclosed = region.errors.filter(error => error.code === 'unclosed-link' && error.offset + 2 <= at).pop();
+      if (!unclosed) return undefined;
+      offset = unclosed.offset;
+      const newline = content.indexOf('\n', at);
+      const line = content.slice(offset, newline === -1 ? region.end : newline);
+      link = tokenizeMarkupTolerant(line + ']]').tokens[0];
     }
-    const unclosed = region.errors.filter(error => error.code === 'unclosed-link' && error.offset + 2 <= at).pop();
-    if (!unclosed) return undefined;
-    const probe = tokenizeMarkupTolerant(`${content.slice(unclosed.offset, at)}]]`).tokens[0];
-    if (probe?.type !== 'link' || probe.start !== 0 || probe.targetEnd + 2 !== probe.end) return undefined;
-    return { start: unclosed.offset + probe.targetStart, end: at };
+    if (link?.type !== 'link') return undefined;
+    const start = offset + link.targetStart;
+    const end = offset + link.targetEnd;
+    if (start <= at && at <= end) return { start, end };
   }
 }

@@ -144,7 +144,13 @@ export function startServer(args: string[]): void {
 /** A rootless client can have open files from several independent projects. */
 function routeRootlessProjects(connection: Connection, params: InitializeParams) {
   type Project = ReturnType<typeof createProjectSession>;
-  type ProjectHandlers = { root: string | undefined; project: Project; handlers: Map<string, Handler> };
+  type ProjectHandlers = {
+    root: string | undefined;
+    project: Project;
+    handlers: Map<string, Handler>;
+    suspendDiagnostics(): void;
+    resumeDiagnostics(): void;
+  };
   const openProjects = new Map<string, ProjectHandlers>();
   const projects = new Map<string | undefined, ProjectHandlers>();
   const registeredMethods = new Set<string>();
@@ -185,6 +191,7 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
     const existing = projects.get(key);
     if (existing) return existing;
     const handlers = new Map<string, Handler>();
+    let diagnosticsSuspended = false;
     const project = createProjectSession(connection, params, root, (method, handler, register) => {
       handlers.set(method, handler);
       if (registeredMethods.has(method)) return;
@@ -224,7 +231,10 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
         return selected?.handlers.get(method)?.(...args) ?? null;
       });
     }, {
-      liveDocument, publishDiagnostics: ({ uri, diagnostics }) => {
+      liveDocument,
+      diagnosticsActive: () => !diagnosticsSuspended,
+      publishDiagnostics: ({ uri, diagnostics }) => {
+        if (diagnosticsSuspended) return;
         const reports = projectDiagnostics.get(uri) ?? new Map<Project, Diagnostic[]>();
         if (diagnostics.length) reports.set(project, diagnostics);
         else reports.delete(project);
@@ -249,7 +259,22 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
           && entry.project.hasVariableDeclarationConflict(identity, passage, name));
       },
     });
-    const entry = { root, project, handlers };
+    const entry = {
+      root, project, handlers,
+      suspendDiagnostics() {
+        diagnosticsSuspended = true;
+        for (const [uri, reports] of projectDiagnostics) {
+          if (!reports.delete(project)) continue;
+          if (!reports.size) projectDiagnostics.delete(uri);
+          publishDiagnostics(uri);
+        }
+      },
+      resumeDiagnostics() {
+        if (!diagnosticsSuspended) return;
+        diagnosticsSuspended = false;
+        project.refreshDiagnostics();
+      },
+    };
     projects.set(key, entry);
     if (key !== undefined) project.initialized(root !== undefined);
     return entry;
@@ -265,12 +290,19 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
   function assignDocument(uri: string, entry: ProjectHandlers) {
     if (entry.root !== undefined && !activeProjects().has(entry)) refreshMembership([entry.project.ready]);
     openProjects.set(uri, entry);
+    entry.resumeDiagnostics();
+  }
+
+  function suspendIfIdle(entry: ProjectHandlers) {
+    // Keep known shared source membership current for edit safety.
+    if (!activeProjects().has(entry)) entry.suspendDiagnostics();
   }
 
   function moveDocument(uri: string, previous: ProjectHandlers, next: ProjectHandlers, document: TextDocument) {
     if (next === previous) return;
     assignDocument(uri, next);
     previous.project.close({ textDocument: { uri } });
+    suspendIfIdle(previous);
     next.project.open({ textDocument: {
       uri, languageId: document.languageId, version: document.version, text: document.getText(),
     } });
@@ -348,6 +380,7 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
       openingDocuments.delete(uri);
       openProjects.delete(uri);
       project?.project.close(params);
+      if (project) suspendIfIdle(project);
       refreshSource(uri);
       if (projectDiagnostics.has(uri)) publishDiagnostics(uri);
       if (project && projects.get(uri) === project) {
@@ -375,6 +408,7 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
           // A former project with no open buffers should not become a fallback scan root.
           if (findProjectRoot(root, markerDirs.includes(root) ? '' : root) === root) continue;
           projects.delete(root);
+          entry.suspendDiagnostics();
           entry.project.retire();
         }
       }
@@ -396,7 +430,7 @@ function distinct<T>(values: T[], key: (value: T) => string): T[] {
 
 function createProjectSession(connection: Connection, params: InitializeParams, workspaceRoot: string | undefined,
   registerRequest?: RegisterRequest,
-  routing?: Pick<PluginContext, 'publishDiagnostics' | 'isSharedPassageSource' | 'hasVariableDeclarationConflict'> & {
+  routing?: Pick<PluginContext, 'publishDiagnostics' | 'diagnosticsActive' | 'isSharedPassageSource' | 'hasVariableDeclarationConflict'> & {
     liveDocument(uri: string): TextDocument | undefined;
     hasFormattingConflict(uri: string, text: string, aliases: CompilerProject['tagAliases']): boolean;
   },
@@ -533,7 +567,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   const workspaceEdit = params.capabilities.workspace?.workspaceEdit;
   for (const plugin of activePlugins) {
     plugin.initialize({
-      connection: pluginConnection, workspace, config,
+      connection: pluginConnection, workspace, config, clientCapabilities: params.capabilities,
       canApplyEdit: params.capabilities.workspace?.applyEdit === true,
       canCreateFile: workspaceEdit?.documentChanges === true && workspaceEdit.resourceOperations?.includes('create'),
       projectRoot: () => realProjectRoot,
@@ -544,6 +578,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       isCurrentEditTarget: uri => !isSecondarySource(uri)
         && sourceIdentity(uri) === (editorIdentity(uri) ?? canonicalSourceUri(uri)),
       publishDiagnostics: routing?.publishDiagnostics,
+      diagnosticsActive: routing?.diagnosticsActive,
       isSharedPassageSource: (uri, options) => isSecondarySource(uri) || !!routing?.isSharedPassageSource?.(uri, options),
       hasVariableDeclarationConflict: routing?.hasVariableDeclarationConflict,
       ...(workspaceEdit?.documentChanges
@@ -1269,8 +1304,9 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     shutdown();
   }
 
-  return { capabilities: buildCapabilities(activePlugins), initialized, open, change, close, openDocument, ownedDocument, refreshOpenSource,
+  return { capabilities: buildCapabilities(activePlugins, params.capabilities), initialized, open, change, close, openDocument, ownedDocument, refreshOpenSource,
     watched, shutdown, retire, ready: initialScan,
+    refreshDiagnostics: () => workspace.refresh(),
     acceptsDocument: (doc: TextDocument) => !!scanError || isModelDocument(doc, sourceIdentity(doc.uri)),
     hasSharedStorySource, hasVariableDeclarationConflict, hasFormattingConflict,
     isCompilerMember: (path: string) => compilerPaths?.has(path) && !compilerProject?.implicitSources

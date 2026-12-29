@@ -85,6 +85,7 @@ function handlers(model: WorkspaceModel, versioned = true, canApplyEdit = true, 
   const applyEdit = vi.fn(async (_edit: WorkspaceEdit) => ({ applied: true }));
   codeActionsPlugin.initialize({
     workspace: model, config: {}, canApplyEdit, isCurrentEditTarget,
+    clientCapabilities: { textDocument: { codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } } } },
     ...(versioned ? { documentVersion: () => 3 } : {}),
     connection: {
       onCodeAction(callback: typeof actions) { actions = callback; },

@@ -1,8 +1,8 @@
 import type { Range, WidgetDef } from '../core/types.js';
 import { splitLines } from '../core/text.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
-import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
-import { SymbolKind } from 'vscode-languageserver';
+import { requestedDocumentUri, type SpindlePlugin, type PluginContext } from '../core/plugin/plugin-api.js';
+import { SymbolKind, type SymbolInformation } from 'vscode-languageserver';
 
 // ---------------------------------------------------------------------------
 // Core document symbol function (no LSP dependency)
@@ -110,21 +110,14 @@ export function computeDocumentSymbols(uri: string, workspace: WorkspaceModel): 
 // Plugin wrapper (LSP integration)
 // ---------------------------------------------------------------------------
 
-function toLspRange(r: Range): import('vscode-languageserver').Range {
-  return {
-    start: { line: r.start.line, character: r.start.character },
-    end: { line: r.end.line, character: r.end.character },
+function flattenSymbols(symbols: DocSymbol[], uri: string): SymbolInformation[] {
+  const result: SymbolInformation[] = [];
+  const append = ({ name, kind, selectionRange, children }: DocSymbol, containerName?: string) => {
+    result.push({ name, kind, location: { uri, range: selectionRange }, containerName });
+    for (const child of children ?? []) append(child, name);
   };
-}
-
-function toLspDocumentSymbol(sym: DocSymbol): import('vscode-languageserver').DocumentSymbol {
-  return {
-    name: sym.name,
-    kind: sym.kind,
-    range: toLspRange(sym.range),
-    selectionRange: toLspRange(sym.selectionRange),
-    children: sym.children?.map(toLspDocumentSymbol),
-  };
+  for (const symbol of symbols) append(symbol);
+  return result;
 }
 
 export const documentSymbolPlugin: SpindlePlugin = {
@@ -133,9 +126,12 @@ export const documentSymbolPlugin: SpindlePlugin = {
     documentSymbolProvider: true,
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onDocumentSymbol(({ textDocument: { uri } }) => {
+    const hierarchical = ctx.clientCapabilities?.textDocument?.documentSymbol?.hierarchicalDocumentSymbolSupport;
+    ctx.connection.onDocumentSymbol(({ textDocument }) => {
+      const { uri } = textDocument;
       const symbols = ctx.workspace.withDocumentScope(uri, model => computeDocumentSymbols(uri, model));
-      return symbols.map(toLspDocumentSymbol);
+      const original = (textDocument as typeof textDocument & { [requestedDocumentUri]?: string })[requestedDocumentUri];
+      return hierarchical ? symbols : flattenSymbols(symbols, original ?? uri);
     });
   },
 };
