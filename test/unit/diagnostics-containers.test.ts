@@ -60,10 +60,12 @@ describe('{next} branches of {timed}', () => {
     expect(diagnose(':: Start\n{timed}\nA\n{next 1s}\nB\n{/timed}\n')).toEqual([]);
   });
 
-  it('leaves the arguments of {timed} and {next} to Spindle, which reports none here', () => {
-    // The arguments of the macros Spindle defines are judged by the tooling API (`argument-error`);
-    // the LSP's own SP111 for "too many arguments" applies to configured macros only
-    expect(diagnose(':: Start\n{timed 1s 2s}\nA\n{/timed}\n')).toEqual([]);
+  it('reports the invalid {timed} delay from Spindle and leaves {next} arguments to Spindle', () => {
+    expect(diagnose(':: Start\n{timed 1s 2s}\nA\n{/timed}\n')).toEqual([{
+      code: 'SP109', severity: 'error', source: 'spindle',
+      message: 'The delay must be a delay between 0 and 2147483647ms (using ms, s, or no unit), got 1s 2s in {timed 1s 2s}',
+      range: { start: { line: 1, character: 7 }, end: { line: 1, character: 12 } },
+    }]);
     expect(diagnose(':: Start\n{timed 1s}\nFirst\n{next 2s 3s}\nSecond\n{/timed}\n')).toEqual([]);
   });
 

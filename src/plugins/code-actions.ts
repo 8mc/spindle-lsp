@@ -45,7 +45,7 @@ export interface CodeActionOptions {
   openDocument?: PluginContext['openDocument'];
   isSharedPassageSource?: PluginContext['isSharedPassageSource'];
   hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
-  /** Aggregate rewritten passage characters to validate eagerly; selection uses Infinity. */
+  /** Rewritten passage characters to validate eagerly per project; selection uses Infinity. */
   passageEditBudget?: number;
 }
 
@@ -89,19 +89,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
     if (configAction === undefined) configAction = prepareMacroConfig(uri, workspace, options);
     return configAction?.(name) ?? null;
   };
-  let passageEditor: PassageNameEditor | undefined;
-  const editPassage = (diag: SpindleDiagnostic, name: string) => {
-    passageEditor ??= new PassageNameEditor(workspace.markup.get(uri), options.passageEditBudget ?? 100_000, workspace.usesTwee2(uri));
-    return passageEditor.edit(diag, name);
-  };
   const creations = new Map<string, CodeAction | undefined>();
-  const linkConflicts = new Map<string, boolean>();
-  const canChangeLink = (name: string) => {
-    if (!linkConflicts.has(name)) linkConflicts.set(name, options.isSharedPassageSource?.(uri, {
-      includePendingProjects: true, existingLinkTarget: name,
-    }) ?? false);
-    return !linkConflicts.get(name);
-  };
   let appendPassage: ((body: string) => TextEdit) | undefined;
   let sharedSource: boolean | undefined;
   const createPassage = (name: string) => {
@@ -120,17 +108,39 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   const byIdentity = indexDiagnostics(uri, workspace);
   const sharedDiagnostics = new Map<WorkspaceModel, ReturnType<typeof indexDiagnostics>>();
   const spelling = new MacroSpellingEdits();
-  const canEditMacro = (diag: SpindleDiagnostic, verify?: (other: WorkspaceModel, otherUri: string) => boolean) => !options.isSharedPassageSource?.(uri, {
+  const agreesWithSharedProjects = (diag: SpindleDiagnostic, verify?: (other: WorkspaceModel, otherUri: string) => boolean) => !options.isSharedPassageSource?.(uri, {
     includePendingProjects: true,
-    macroFixApplies: (other, otherUri) => {
+    existingLinkTarget: diag.data?.kind === 'unknown-passage' ? diag.data.name : undefined,
+    diagnosticFixApplies: (other, otherUri) => {
       if (!sharedDiagnostics.has(other)) {
         const sameText = other.documents.getText(otherUri) === workspace.documents.getText(uri);
         sharedDiagnostics.set(other, sameText ? indexDiagnostics(otherUri, other) : new Map());
       }
       const candidates = sharedDiagnostics.get(other)?.get(diagnosticIdentity(diag));
-      return !!candidates?.some(candidate => sameMacroIssue(diag, candidate)) && (verify?.(other, otherUri) ?? true);
+      return !!candidates?.some(candidate => sameFixDiagnostic(diag, candidate)) && (verify?.(other, otherUri) ?? true);
     },
   });
+  const passageEditors = new Map<WorkspaceModel, PassageNameEditor>();
+  const passageEditor = (model: WorkspaceModel, source: string) => {
+    let editor = passageEditors.get(model);
+    if (!editor) {
+      editor = new PassageNameEditor(model.markup.get(source), options.passageEditBudget ?? 100_000, model.usesTwee2(source));
+      passageEditors.set(model, editor);
+    }
+    return editor;
+  };
+  const editPassage: PassageEdit = (diag, name) => {
+    const edit = passageEditor(workspace, uri).edit(diag, name);
+    if (!edit) return;
+    let deferred = edit === 'deferred';
+    if (!agreesWithSharedProjects(diag, (other, otherUri) => {
+      if (edit === 'deferred') return true;
+      const otherEdit = passageEditor(other, otherUri).edit(diag, name);
+      deferred ||= otherEdit === 'deferred';
+      return otherEdit === 'deferred' || isDeepStrictEqual(edit, otherEdit);
+    })) return;
+    return deferred ? 'deferred' : edit;
+  };
 
   for (const diag of diagnostics) {
     // Client diagnostic data can still contain positions from an earlier
@@ -145,13 +155,13 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
       case DiagnosticCode.UndefinedMacro:
         actions.push(...fixUndefinedMacro(uri, diag, addMacro, (range, suggestion) => {
           const edits = spelling.edit(workspace.markup.get(uri), range, suggestion);
-          if (edits && canEditMacro(diag, (other, otherUri) =>
+          if (edits && agreesWithSharedProjects(diag, (other, otherUri) =>
             isDeepStrictEqual(edits, spelling.edit(other.markup.get(otherUri), range, suggestion)))) return edits;
         }));
         break;
       case DiagnosticCode.MalformedContainer:
       case DiagnosticCode.MalformedElement:
-        if (diag.code === DiagnosticCode.MalformedElement || (diag.data?.kind === 'unclosed-block' && canEditMacro(diag))) {
+        if (diag.data?.kind === 'unclosed-block' && agreesWithSharedProjects(diag)) {
           actions.push(...fixUnclosedBlock(uri, diag));
         }
         break;
@@ -170,7 +180,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
         actions.push(...declareVariable(diag, '%', declare));
         break;
       case DiagnosticCode.BrokenPassageLink:
-        actions.push(...fixBrokenLink(uri, diag, editPassage, createPassage, canChangeLink));
+        actions.push(...fixBrokenLink(uri, diag, editPassage, createPassage));
         break;
       // No quick fix for other diagnostic codes
     }
@@ -196,14 +206,16 @@ function indexDiagnostics(uri: string, workspace: WorkspaceModel): Map<string, S
   return byIdentity;
 }
 
-function sameMacroIssue(diag: SpindleDiagnostic, candidate: SpindleDiagnostic): boolean {
+function sameFixDiagnostic(diag: SpindleDiagnostic, candidate: SpindleDiagnostic): boolean {
   const { data } = diag;
   const other = candidate.data;
+  // The same missing name can have different suggestions in each story.
   if (data?.kind === 'unknown-macro') {
-    // Each project's spelling suggestions can differ for the same unknown call.
     return other?.kind === 'unknown-macro' && data.name === other.name && isDeepStrictEqual(data.nameRange, other.nameRange);
   }
-  // Both projects must have identified the same missing closer and safe insertion.
+  if (data?.kind === 'unknown-passage') {
+    return other?.kind === 'unknown-passage' && data.name === other.name && data.macro === other.macro;
+  }
   return isDeepStrictEqual(data, other);
 }
 
@@ -618,16 +630,14 @@ function fixUnquotedPassageName(uri: string, diag: SpindleDiagnostic, editPassag
 // ---------------------------------------------------------------------------
 
 function fixBrokenLink(uri: string, diag: SpindleDiagnostic, editPassage: PassageEdit,
-  createPassage: (name: string) => CodeAction | undefined, canChangeLink: (name: string) => boolean,
+  createPassage: (name: string) => CodeAction | undefined,
 ): CodeAction[] {
   if (diag.data?.kind !== 'unknown-passage') return [];
   const { name, suggestions } = diag.data;
   const actions: CodeAction[] = [];
-  if (suggestions.length && canChangeLink(name)) {
-    for (const suggestion of suggestions) {
-      const action = passageAction(uri, diag, suggestion, `Change to '${suggestion}'`, editPassage);
-      if (action) actions.push(action);
-    }
+  for (const suggestion of suggestions) {
+    const action = passageAction(uri, diag, suggestion, `Change to '${suggestion}'`, editPassage);
+    if (action) actions.push(action);
   }
   const creation = createPassage(name);
   // Each action receives its own originating diagnostic below.

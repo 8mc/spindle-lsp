@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { statSync } from 'node:fs';
+import { glob } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { hasMagic } from 'glob';
 
 import type {
   Observation,
@@ -13,6 +15,7 @@ import {
   readInstalledSpindleVersion,
   readSpindlePackageVersion,
 } from '../../core/workspace/spindle-version.js';
+import { findProjectRoot } from '../../core/workspace/project-root.js';
 
 export type { PlaySession };
 
@@ -94,15 +97,31 @@ export async function loadPlay(
  * A note when the Spindle installed for the story's project is not the one
  * that plays it (spindle-lsp's own dependency), or none.
  */
-function runtimeNote(storyPath: string, runtime: string | undefined): string[] {
+async function runtimeNote(storyPath: string, runtime: string | undefined): Promise<string[]> {
   if (runtime === undefined) return [];
-  const isDirectory = statSync(storyPath, { throwIfNoEntry: false })?.isDirectory() ?? false;
-  const installed = readInstalledSpindleVersion(isDirectory ? storyPath : dirname(storyPath));
+  const stat = statSync(storyPath, { throwIfNoEntry: false });
+  let directory: string | undefined = stat?.isDirectory() ? storyPath : dirname(storyPath);
+  if (!stat && hasMagic(storyPath, { magicalBraces: true })) directory = await globProjectDirectory(storyPath);
+  const installed = directory === undefined ? undefined : readInstalledSpindleVersion(directory);
   if (installed === undefined || installed === runtime) return [];
   return [
     `The project has Spindle ${installed} installed; spindle_play runs the story on ` +
       `Spindle ${runtime}, the copy spindle-lsp ships with.`,
   ];
+}
+
+/** Use the same glob expansion as Spindle play for the version lookup. */
+async function globProjectDirectory(pattern: string): Promise<string | undefined> {
+  let project: string | undefined;
+  let directory: string | undefined;
+  for await (const path of glob(pattern)) {
+    const dir = statSync(path, { throwIfNoEntry: false })?.isDirectory() ? path : dirname(path);
+    const root = findProjectRoot(dir);
+    if (project !== undefined && project !== root) return;
+    project = root;
+    directory ??= dir;
+  }
+  return directory;
 }
 
 export interface PlaySessionsOptions {
@@ -166,12 +185,12 @@ export class PlaySessions {
       const play = await this.load();
       if (this.closing) throw shuttingDown();
       const path = resolve(process.cwd(), storyPath);
-      const { html, notes: storyNotes } = await play.resolveStoryHtml({ path });
+      const { html, documentUrl, notes: storyNotes } = await play.resolveStoryHtml({ path });
+      const notes = [...storyNotes, ...await runtimeNote(path, play.version)];
       if (this.closing) throw shuttingDown();
-      const notes = [...storyNotes, ...runtimeNote(path, play.version)];
       // Forward the host authorization checked before loading/compiling.
       // Older supported runtimes ignore the extra option.
-      const sessionOptions = { html, trusted: this.trustedHostCode };
+      const sessionOptions = { html, trusted: this.trustedHostCode, ...(documentUrl === undefined ? {} : { documentUrl }) };
       const session = await play.openPlaySession(sessionOptions);
       let observation: Observation;
       try {
