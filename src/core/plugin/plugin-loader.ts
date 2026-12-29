@@ -1,4 +1,4 @@
-import type { ServerCapabilities } from 'vscode-languageserver';
+import type { ClientCapabilities, ServerCapabilities } from 'vscode-languageserver';
 import type { SpindlePlugin, SpindleConfig } from './plugin-api.js';
 
 /**
@@ -21,11 +21,13 @@ export function loadPlugins(
  */
 export function mergeCapabilities(
   plugins: SpindlePlugin[],
+  client: ClientCapabilities = {},
 ): Partial<ServerCapabilities> {
   const merged: Record<string, unknown> = {};
 
   for (const plugin of plugins) {
-    for (const [key, value] of Object.entries(plugin.capabilities)) {
+    const capabilities = typeof plugin.capabilities === 'function' ? plugin.capabilities(client) : plugin.capabilities;
+    for (const [key, value] of Object.entries(capabilities)) {
       const existing = merged[key];
       if (existing === undefined) {
         merged[key] = value;

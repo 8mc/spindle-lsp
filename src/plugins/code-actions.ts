@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseDocument, isAlias, isMap, isScalar, stringify as stringifyYaml } from 'yaml';
-import type { WorkspaceEdit } from 'vscode-languageserver';
+import type { ClientCapabilities, Command, WorkspaceEdit } from 'vscode-languageserver';
 import { workspaceEdit } from '../core/plugin/workspace-edit.js';
 import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
@@ -47,6 +47,8 @@ export interface CodeActionOptions {
   hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
   /** Rewritten passage characters to validate eagerly per project; selection uses Infinity. */
   passageEditBudget?: number;
+  /** Match the published message when a legacy client drops diagnostic data. */
+  allowMissingDiagnosticData?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -134,6 +136,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
     if (!edit) return;
     let deferred = edit === 'deferred';
     if (!agreesWithSharedProjects(diag, (other, otherUri) => {
+      if (diag.code === DiagnosticCode.BrokenPassageLink && !other.hasPassageDestination(name)) return false;
       if (edit === 'deferred') return true;
       const otherEdit = passageEditor(other, otherUri).edit(diag, name);
       deferred ||= otherEdit === 'deferred';
@@ -142,11 +145,13 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
     return deferred ? 'deferred' : edit;
   };
 
-  for (const diag of diagnostics) {
+  for (const requested of diagnostics) {
     // Client diagnostic data can still contain positions from an earlier
     // publication, even when the editor has moved the visible range.
-    const fresh = byIdentity.get(diagnosticIdentity(diag))?.find(candidate => isDeepStrictEqual(candidate.range, diag.range)
-      && isDeepStrictEqual(candidate.data, diag.data));
+    const missingData = options.allowMissingDiagnosticData && requested.data === undefined;
+    const fresh = byIdentity.get(diagnosticIdentity(requested))?.find(candidate => isDeepStrictEqual(candidate.range, requested.range)
+      && (missingData ? candidate.message === requested.message : isDeepStrictEqual(candidate.data, requested.data)));
+    const diag = missingData && fresh ? fresh : requested;
     // SP202 uses no saved location or data: its fix derives the owner and
     // verifies the missing declaration from the current complete workspace.
     if (!fresh && diag.code !== DiagnosticCode.NoStoryVariables) continue;
@@ -671,6 +676,10 @@ function emptyPassageIsDestination(name: string): boolean {
 
 const APPLY_CODE_ACTION = 'spindle.applyCodeAction';
 
+function supportsCodeActionLiterals(client?: ClientCapabilities): boolean {
+  return client?.textDocument?.codeAction?.codeActionLiteralSupport !== undefined;
+}
+
 function codeActionEdit(action: CodeAction, documentVersion: PluginContext['documentVersion']): WorkspaceEdit {
   const byUri = new Map<string, TextEdit[]>();
   for (const { uri, range, newText } of action.edits) {
@@ -692,24 +701,32 @@ function isSavedDiagnostic(value: unknown): value is SpindleDiagnostic {
 
 export const codeActionsPlugin: SpindlePlugin = {
   id: 'code-actions',
-  capabilities: {
-    codeActionProvider: {
-      codeActionKinds: [QUICK_FIX],
-    },
-    executeCommandProvider: { commands: [APPLY_CODE_ACTION] },
-  },
+  capabilities: client => ({
+    codeActionProvider: supportsCodeActionLiterals(client) ? { codeActionKinds: [QUICK_FIX] } : true,
+    ...(client.workspace?.applyEdit ? { executeCommandProvider: { commands: [APPLY_CODE_ACTION] } } : {}),
+  }),
   initialize(ctx: PluginContext) {
     const isCurrentTarget = ctx.isCurrentEditTarget ?? (() => true);
+    const literals = supportsCodeActionLiterals(ctx.clientCapabilities);
+    const compute = (uri: string, diagnostics: SpindleDiagnostic[],
+      options: Pick<CodeActionOptions, 'passageEditBudget' | 'allowMissingDiagnosticData'>) =>
+      computeCodeActions(uri, diagnostics, ctx.workspace, {
+        workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
+        openDocument: ctx.openDocument,
+        isSharedPassageSource: ctx.isSharedPassageSource,
+        hasVariableDeclarationConflict: ctx.hasVariableDeclarationConflict,
+        ...options,
+      });
+    const canApply = (action: CodeAction, canEdit: (uri: string) => boolean) =>
+      (!action.createFile || ctx.canCreateFile) && action.edits.every(edit => canEdit(edit.uri));
+
     ctx.connection.onExecuteCommand(async params => {
       if (params.command !== APPLY_CODE_ACTION || !ctx.canApplyEdit) return null;
       const [uri, diagnostic, title] = params.arguments ?? [];
       if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)
-        || (diagnostic.code !== DiagnosticCode.BrokenPassageLink && diagnostic.code !== DiagnosticCode.UnquotedPassageName)) return null;
-      const action = computeCodeActions(uri, [diagnostic], ctx.workspace, {
-        isSharedPassageSource: ctx.isSharedPassageSource,
-        passageEditBudget: Infinity,
-      }).find(action => action.title === title && !action.deferred);
-      if (action?.edits.every(edit => isCurrentTarget(edit.uri))) {
+        || !isCurrentTarget(uri)) return null;
+      const action = compute(uri, [diagnostic], { passageEditBudget: Infinity }).find(action => action.title === title);
+      if (action && canApply(action, isCurrentTarget)) {
         await ctx.connection.workspace.applyEdit(codeActionEdit(action, ctx.documentVersion));
       }
       return null;
@@ -718,7 +735,7 @@ export const codeActionsPlugin: SpindlePlugin = {
       const { only } = params.context;
       if (only && !only.some(kind => kind === QUICK_FIX || kind === '')) return [];
       const { uri } = params.textDocument;
-      if (!isCurrentTarget(uri)) return [];
+      if ((!literals && !ctx.canApplyEdit) || !isCurrentTarget(uri)) return [];
       // Convert LSP diagnostics back to our Diagnostic type
       const originals = new Map<SpindleDiagnostic, typeof params.context.diagnostics[number]>();
       const diagnostics: SpindleDiagnostic[] = params.context.diagnostics
@@ -743,34 +760,27 @@ export const codeActionsPlugin: SpindlePlugin = {
           return diagnostic;
         });
 
-      const actions = computeCodeActions(
-        uri,
-        diagnostics,
-        ctx.workspace,
-        {
-          workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
-          openDocument: ctx.openDocument,
-          isSharedPassageSource: ctx.isSharedPassageSource,
-          hasVariableDeclarationConflict: ctx.hasVariableDeclarationConflict,
-          // Clients without server-applied edits need complete direct edits.
-          passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
-        },
-      );
-
+      // Clients without server-applied edits need complete direct edits.
+      const actions = compute(uri, diagnostics, {
+        passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
+        allowMissingDiagnosticData: !literals && ctx.clientCapabilities?.textDocument?.publishDiagnostics?.dataSupport !== true,
+      });
       const currentTargets = new Map([[uri, true]]);
-      const canEdit = ({ uri }: CodeAction['edits'][number]) => {
+      const canEdit = (uri: string) => {
         const current = currentTargets.get(uri) ?? isCurrentTarget(uri);
         currentTargets.set(uri, current);
         return current;
       };
-      return actions.filter(a => (!a.createFile || ctx.canCreateFile) && a.edits.every(canEdit)).map(a => ({
-        title: a.title,
-        kind: a.kind,
-        diagnostics: a.diagnostics?.map(d => originals.get(d)!) ?? [],
-        ...(a.deferred ? {
-          command: { title: a.title, command: APPLY_CODE_ACTION, arguments: [uri, a.diagnostics![0], a.title] },
-        } : { edit: codeActionEdit(a, ctx.documentVersion) }),
-      }));
+      return actions.filter(action => canApply(action, canEdit)).map(action => {
+        const { title, kind } = action;
+        const command: Command = { title, command: APPLY_CODE_ACTION, arguments: [uri, action.diagnostics![0], title] };
+        if (!literals) return command;
+        return {
+          title, kind,
+          diagnostics: action.diagnostics!.map(diagnostic => originals.get(diagnostic)!),
+          ...(action.deferred ? { command } : { edit: codeActionEdit(action, ctx.documentVersion) }),
+        };
+      });
     });
   },
 };

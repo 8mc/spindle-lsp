@@ -34,6 +34,24 @@ it.each(['', ']]'])('keeps bracket target edits on one line with closing text %j
   expect(TextDocument.applyEdits(doc, [item!.textEdit as never])).toBe(`${prefix}[[Hall${end}`);
 });
 
+it.each([
+  ['[[Hlal¦Suffix', '[[Hall'],
+  ['[[Go->Hlal¦Suffix', '[[Go->Hall'],
+  ['[[Go|Hlal¦Suffix', '[[Go|Hall'],
+  ['[[Hlal¦Suffix<-Go', '[[Hall<-Go'],
+  ['[[Hlal¦Suffix]', '[[Hall]'],
+])('replaces the entire unfinished target in %s (#693)', (marked, expected) => {
+  const end = '\n:: Hall\nDestination';
+  const { doc, items } = complete(marked + end);
+  const edit = items.find(item => item.label === 'Hall')?.textEdit;
+  expect(edit).toBeDefined();
+  expect(TextDocument.applyEdits(doc, [edit as never])).toBe(prefix + expected + end);
+});
+
+it.each(['[[G¦o->Hall', '[[G¦o|Hall', '[[Hall<-G¦o'])('omits passage completions in unfinished label %s (#693)', marked => {
+  expect(complete(marked + '\n:: Hall\nDestination').items).toEqual([]);
+});
+
 describe('tooling-owned completion edit spans (#232, #238)', () => {
   it.each(['.', '?.'])('keeps %s member edits on the cursor line (#591)', operator => {
     const { doc, items } = complete(`{print $obj${operator}\nfo¦o}`);

@@ -1,5 +1,5 @@
 import { TextDocumentSyncKind } from 'vscode-languageserver';
-import type { ServerCapabilities } from 'vscode-languageserver';
+import type { ClientCapabilities, ServerCapabilities } from 'vscode-languageserver';
 import type { SpindlePlugin } from '../core/plugin/plugin-api.js';
 import { mergeCapabilities } from '../core/plugin/plugin-loader.js';
 
@@ -9,8 +9,9 @@ import { mergeCapabilities } from '../core/plugin/plugin-loader.js';
  */
 export function buildCapabilities(
   plugins: SpindlePlugin[],
+  client: ClientCapabilities,
 ): ServerCapabilities {
-  const pluginCaps = mergeCapabilities(plugins);
+  const pluginCaps = mergeCapabilities(plugins, client);
   return {
     textDocumentSync: TextDocumentSyncKind.Incremental,
     ...pluginCaps,

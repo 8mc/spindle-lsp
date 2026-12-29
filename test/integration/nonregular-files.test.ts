@@ -249,7 +249,10 @@ describe.skipIf(process.platform === 'win32')('regular project sources (#297)', 
     });
     try {
       await Promise.race([deadline, (async () => {
-        await conn.sendRequest('initialize', { processId: process.pid, rootUri: pathToFileURL(directory).href, capabilities: {} });
+        await conn.sendRequest('initialize', {
+          processId: process.pid, rootUri: pathToFileURL(directory).href,
+          capabilities: { textDocument: { codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } } } },
+        });
         await conn.sendNotification('initialized', {});
         const { diagnostics } = await published;
         if (kind === 'buffer') await conn.sendNotification('textDocument/didOpen', {
