@@ -2254,7 +2254,9 @@ describe('Integration: LSP server over stdio', () => {
   it.each([
     ['SP100', '{grete}', { greet: {} }, { greet: {}, greetly: {} }, { grete: {} }, "Change to '{greet}'"],
     ['SP101', '{box}Hello', { box: { container: true } }, { box: { container: true } }, { box: { container: false } }, 'Insert {/box}'],
-  ] as const)('offers shared %s edits only when the other project agrees about the macro (#674, #677)',
+    ['SP101', '{box}{inner}Hello', { box: { container: true }, inner: {} },
+      { box: { container: true }, inner: {} }, { box: { container: true }, inner: { container: true } }, 'Insert {/box}'],
+  ] as const)('offers shared %s edits for %s only when the other project agrees about the macro (#674, #677)',
     async (code, body, primaryMacros, compatibleMacros, conflictingMacros, title) => {
       const chapter = `:: Chapter\n${body}\n`;
       const shared = makeTempWorkspace({ 'chapter.tw': chapter });

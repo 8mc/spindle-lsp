@@ -1,4 +1,4 @@
-import { pieceOffset, tokenizeMarkupTolerant, type MarkupDiagnostic, type ToolingMacro } from '@rohal12/spindle/tooling';
+import { pairMarkup, pieceOffset, tokenizeMarkupTolerant, type MarkupDiagnostic, type ToolingMacro } from '@rohal12/spindle/tooling';
 import type { DiagnosticData } from '../core/diagnostic-codes.js';
 import type { PassageMarkup } from '../core/markup/passage-markup.js';
 import { textAt } from '../core/markup/source-view.js';
@@ -32,18 +32,22 @@ export class ClosingTagEdits {
     return prefix === undefined ? undefined : { kind: 'unclosed-block', closer, at: region.at, prefix };
   }
 
-  /** Ask tooling whether the insertion is a closer, outside any trailing escape. */
+  /** Ask tooling whether the insertion forms a closer and pairs without an error. */
   private prefix(source: string, closer: string, macros: readonly ToolingMacro[]): string | undefined {
     for (const prefix of ['', ' ']) {
       const start = source.length + prefix.length;
       const end = start + closer.length;
-      // Distinct unclosed tags must not trigger quadratic re-tokenization.
+      // Distinct unclosed tags must not trigger quadratic markup analysis.
       // Keep their diagnostics, omitting edits we cannot validate within budget.
       if (end > this.remaining) return undefined;
       this.remaining -= end;
-      const last = tokenizeMarkupTolerant(source + prefix + closer, { macros }).tokens.at(-1);
-      if (last && (last.type === 'macro' || last.type === 'html') && last.isClose
-          && last.start === start && last.end === end) return prefix;
+      const edited = source + prefix + closer;
+      const { tokens } = tokenizeMarkupTolerant(edited, { macros });
+      const last = tokens.at(-1);
+      if (!last || (last.type !== 'macro' && last.type !== 'html') || !last.isClose
+          || last.start !== start || last.end !== end) continue;
+      const { errors } = pairMarkup(tokens, { macros });
+      return errors.some(error => error.start === start) ? undefined : prefix;
     }
     return undefined;
   }
