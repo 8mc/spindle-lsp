@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -162,9 +163,12 @@ Hello.
 
   it('starts from compiled HTML too', async () => {
     const { resolveStoryHtml } = await import('@rohal12/spindle/play');
-    const { html } = await resolveStoryHtml({ path: fixture });
     const directory = mkdtempSync(join(tmpdir(), 'spindle-play-html-'));
     try {
+      const source = join(directory, 'story.twee');
+      writeFileSync(source, readFileSync(fixture, 'utf8').replace(/^:: Start\b.*$/m,
+        '$&\n{print document.baseURI}\n{print new URL("images/key.png", document.baseURI).href}'));
+      const { html } = await resolveStoryHtml({ path: source });
       const file = join(directory, 'story.html');
       const older = html.replace(/(<tw-storydata\b[^>]*?\sformat-version=")[^"]*"/, '$10.0.1"');
       expect(older).not.toBe(html);
@@ -177,27 +181,35 @@ Hello.
       expect(result.content[0].text).toContain(`\nNote: ${note}\n`);
       expect(result.structuredContent?.notes).toContain(note);
       expect(result.content[0].text).toContain('HP: 3');
+      expect(result.content[0].text).toContain(pathToFileURL(file).href);
+      expect(result.content[0].text).toContain(pathToFileURL(join(directory, 'images', 'key.png')).href);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   });
 
-  it('notes when the project has another Spindle installed than the one that plays it', async () => {
+  it.each([
+    ['demo', 'story.twee'],
+    ['*', '*.twee'],
+    ['dem[o]', 'story.twee'],
+  ])('notes the story runtime mismatch for %s/src/%s (#687)', async (projectSelector, fileSelector) => {
     const directory = mkdtempSync(join(tmpdir(), 'spindle-play-project-'));
     try {
-      const installed = join(directory, 'node_modules', '@rohal12', 'spindle');
+      const project = join(directory, 'stories', 'demo');
+      const installed = join(project, 'node_modules', '@rohal12', 'spindle');
       mkdirSync(installed, { recursive: true });
       writeFileSync(
         join(installed, 'package.json'),
         JSON.stringify({ name: '@rohal12/spindle', version: '0.60.0' }),
       );
       writeFileSync(
-        join(directory, 'package.json'),
+        join(project, 'package.json'),
         JSON.stringify({ name: 'story', dependencies: { '@rohal12/spindle': '0.60.0' } }),
       );
-      copyFileSync(fixture, join(directory, 'story.twee'));
+      mkdirSync(join(project, 'src'));
+      copyFileSync(fixture, join(project, 'src', 'story.twee'));
       const { call } = await connect();
-      const result = await call('spindle_play_start', { story: join(directory, 'story.twee') });
+      const result = await call('spindle_play_start', { story: join(directory, 'stories', projectSelector, 'src', fileSelector) });
       expect(result.isError, result.content[0].text).toBeFalsy();
       const note = `The project has Spindle 0.60.0 installed; spindle_play runs the story on Spindle ${runtimeVersion}, the copy spindle-lsp ships with.`;
       expect(result.content[0].text).toContain(`\nNote: ${note}\n\nPassage: Start`);

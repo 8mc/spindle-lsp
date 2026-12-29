@@ -2290,6 +2290,79 @@ describe('Integration: LSP server over stdio', () => {
     });
 
   it.each([
+    ['SP113', '{goto true}', 'Quote the passage name: "true"', ':: true\n', {
+      'macros.js': `Story.defineMacro({ name: 'goto', parameters: [{ name: 'value', type: 'expression', required: true }], render() {} });`,
+    }],
+    ['SP300', '[[Go->Hlla]]', "Change to 'Hall'", ':: Hall\n', {
+      'widgets.tw': ':: Widgets [widget]\n{widget "link" @label @target}{@target}{/widget}\n',
+    }],
+  ] as const)('rechecks direct and deferred %s edits when another project reads the argument differently (#679, #684)',
+    async (code, argument, title, destination, overrides) => {
+      const chapter = `:: Chapter\n${(argument + '\n').repeat(120)}${'x'.repeat(3_000)}\n`;
+      const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+      const sources = ['story.tw', join(shared, 'chapter.tw')];
+      const story = `:: StoryVariables\n:: Start\n${destination}`;
+      const project = (extra: Record<string, string> = {}) => makeTempWorkspace({
+        'story.tw': story,
+        'twee-ts.config.json': JSON.stringify({ sources: [...sources, ...Object.keys(extra)] }),
+        ...extra,
+      });
+      const primary = project();
+      const compatible = project();
+      const conflicting = project(overrides);
+      const session = await startLsp(null, {}, { workspace: { applyEdit: true, workspaceEdit: { documentChanges: true } } });
+      const uri = uriFor(shared, 'chapter.tw');
+      const openProject = async (directory: string) => {
+        const projectUri = uriFor(directory, 'story.tw');
+        await didOpen(session, projectUri, story);
+        await documentSymbolNames(session, projectUri);
+      };
+      await openProject(primary);
+      await didOpen(session, uri, chapter);
+      const diagnostics = await session.waitForDiagnostics(uri, hasCode(code));
+      const actions = async () => (await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostics.at(-1)!.range, context: { diagnostics },
+      })).filter(action => action.title === title);
+      await openProject(compatible);
+      const offered = await actions();
+      expect(offered.some(action => action.edit)).toBe(true);
+      const deferred = offered.findLast(action => action.command)?.command;
+      expect(deferred).toBeDefined();
+
+      await openProject(conflicting);
+      let applied = false;
+      session.conn.onRequest('workspace/applyEdit', () => { applied = true; return { applied: true }; });
+      await session.conn.sendRequest('workspace/executeCommand', deferred!);
+      expect(applied).toBe(false);
+      expect(await actions()).toEqual([]);
+    });
+
+  it('only offers a shared HTML closing tag when both projects treat the passage as markup (#685)', async () => {
+    const chapter = ':: Chapter [library]\nconst sample = "<div>";\n';
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const story = ':: Start\n';
+    const sources = ['story.tw', join(shared, 'chapter.tw')];
+    const project = (tagAliases = {}) => makeTempWorkspace({
+      'story.tw': story,
+      'twee-ts.config.json': JSON.stringify({ sources, tagAliases }),
+    });
+    const session = await startLsp(null);
+    const primary = uriFor(project(), 'story.tw');
+    const uri = uriFor(shared, 'chapter.tw');
+    await didOpen(session, primary, story);
+    await documentSymbolNames(session, primary);
+    await didOpen(session, uri, chapter);
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP102'));
+    const titles = async () => (await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostics[0].range, context: { diagnostics },
+    })).map(action => action.title);
+    await didOpen(session, uriFor(project(), 'story.tw'), story);
+    expect(await titles()).toContain('Insert </div>');
+    await didOpen(session, uriFor(project({ library: 'script' }), 'story.tw'), story);
+    expect(await titles()).not.toContain('Insert </div>');
+  });
+
+  it.each([
     ['$', '%', 'StoryVariables', 'StoryTransients', 'SP200'],
     ['%', '$', 'StoryTransients', 'StoryVariables', 'SP203'],
   ])('checks shared %s declarations against the other project’s %s namespace (#649)',

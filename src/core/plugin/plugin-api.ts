@@ -52,7 +52,7 @@ export interface PluginContext {
   isSharedPassageSource?(uri: string, options?: {
     includePendingProjects?: boolean;
     existingLinkTarget?: string;
-    macroFixApplies?: (workspace: WorkspaceModel, uri: string) => boolean;
+    diagnosticFixApplies?: (workspace: WorkspaceModel, uri: string) => boolean;
   }): boolean;
   /** Whether appending this declaration could conflict in another story that uses the source. */
   hasVariableDeclarationConflict?(passage: Passage, name: string): boolean;

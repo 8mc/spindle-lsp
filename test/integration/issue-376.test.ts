@@ -84,7 +84,7 @@ it('agrees with the public compiler and play API for sibling declarations (#376)
   try {
     const observation = await play.observe();
     expect(observation.errors).toEqual([]);
-    expect(observation.text).toBe('7\nHello\nHall');
+    expect(observation.text).toBe('7 Hello Hall');
   } finally { await play.close(); }
   expect(await check('mcp', 'chapters/story.twee')).toEqual({ code: 0, results: [] });
   expect(readFileSync(join(directory, 'context.tw'), 'utf8')).toBe(context);

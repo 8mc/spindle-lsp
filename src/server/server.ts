@@ -995,16 +995,15 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   function hasSharedStorySource(identity: string, options?: Parameters<NonNullable<PluginContext['isSharedPassageSource']>>[1]): boolean {
     if (options?.includePendingProjects && hasPendingStorySource(identity)) return true;
     const uri = editorUris.get(identity) ?? identity;
-    const macroFixApplies = options?.macroFixApplies;
-    if (macroFixApplies) {
-      return usesStorySource(identity) && (!!scanError || unreadableStories.size > 0 || !macroFixApplies(workspace, uri));
-    }
+    const fixApplies = options?.diagnosticFixApplies;
     const name = options?.existingLinkTarget;
-    if (name !== undefined) {
+    if (fixApplies) {
       if (!usesStorySource(identity)) return false;
+      if (scanError || unreadableStories.size > 0) return true;
       // Unsaved passage names can shift generated destinations during media allocation.
-      return !!scanError || !workspace.isSpindleProject() || unreadableStories.size > 0
-        || workspace.refreshMediaDestinations() !== undefined || workspace.hasPassageDestination(name);
+      if (name !== undefined && (!workspace.isSpindleProject()
+        || workspace.refreshMediaDestinations() !== undefined || workspace.hasPassageDestination(name))) return true;
+      return !fixApplies(workspace, uri);
     }
     if (scanError) return false;
     if (workspace.isCompilerStorySource(identity)) return true;
