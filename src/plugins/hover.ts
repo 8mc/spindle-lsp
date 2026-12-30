@@ -56,6 +56,20 @@ function inlineCode(text: string, markdown: boolean): string {
   return markdown ? `\`${text}\`` : text;
 }
 
+/** Unwrap the fenced examples and inline code used in macro descriptions. */
+function plainDescription(text: string): string {
+  const lines: string[] = [];
+  let inExample = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (line === '```') {
+      inExample = !inExample;
+    } else {
+      lines.push(inExample ? line : line.replace(/`([^`]+)`/g, '$1'));
+    }
+  }
+  return lines.join('\n');
+}
+
 function getMacroHover(passage: PassageMarkup, at: number, workspace: WorkspaceModel, markdown: boolean): HoverResult | null {
   for (const macro of macroTokens(passage)) {
     if (at < macro.nameStart || at > macro.nameEnd) continue;
@@ -66,7 +80,7 @@ function getMacroHover(passage: PassageMarkup, at: number, workspace: WorkspaceM
       const role = `(${info.block ? 'container' : 'inline'} macro)`;
       const parts = [markdown ? `**${info.name}** _${role}_` : `${info.name} ${role}`];
       if (info.description) {
-        parts.push('', info.description);
+        parts.push('', markdown ? info.description : plainDescription(info.description));
       }
       if (info.parameters && info.parameters.length > 0) {
         parts.push('', `Parameters: ${inlineCode(info.parameters.join(' '), markdown)}`);

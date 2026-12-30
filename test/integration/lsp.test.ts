@@ -1282,16 +1282,23 @@ describe('Integration: LSP server over stdio', () => {
     [['markdown', 'plaintext'], 'markdown', '**print** _(inline macro)_'],
     [undefined, 'markdown', '**print** _(inline macro)_'],
   ])('renders hover with client formats %j (#704)', async (contentFormat, kind, heading) => {
-    const text = ':: Start\n{print "Hello"}\n';
+    const text = ':: Start\n{print "Hello"}\n{if true}Hello{/if}\n';
     const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': text });
     const session = await startLsp(dir, {}, { textDocument: { hover: { contentFormat } } });
     const uri = uriFor(dir, 'story.tw');
     await didOpen(session, uri, text);
-    expect(await session.conn.sendRequest<Hover>('textDocument/hover', {
-      textDocument: { uri }, position: { line: 1, character: 2 },
-    })).toMatchObject({
+    const hoverAt = (line: number) => session.conn.sendRequest<Hover>('textDocument/hover', {
+      textDocument: { uri }, position: { line, character: 2 },
+    });
+    const print = await hoverAt(1);
+    expect(print).toMatchObject({
       contents: { kind, value: expect.stringContaining(heading) },
       range: { start: { line: 1, character: 1 }, end: { line: 1, character: 6 } },
+    });
+    const markdown = kind === 'markdown';
+    expect(print.contents).toMatchObject({ value: expect.stringContaining(markdown ? 'Usage: `{print expression}`' : 'Usage: {print expression}') });
+    expect((await hoverAt(2)).contents).toMatchObject({
+      value: expect.stringContaining(markdown ? '\n```\n{if condition}' : '\n\n{if condition}'),
     });
   });
 
