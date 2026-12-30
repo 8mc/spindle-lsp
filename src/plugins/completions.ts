@@ -6,7 +6,7 @@ import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { encodeStringLiteralBody } from '../core/parsing/js-string-literal.js';
 import { bracketLinkMismatch } from '../core/parsing/link-runtime.js';
-import { markupAt, type LinkTarget, type MarkupCursor } from './markup-cursor.js';
+import { markupAt, type LinkArgument, type MarkupCursor } from './markup-cursor.js';
 import { variableUses } from './markup-symbols.js';
 
 // ---------------------------------------------------------------------------
@@ -77,8 +77,12 @@ function completeDocument(uri: string, position: Position, workspace: WorkspaceM
 
   // A link target or macro head is a name, even when it contains a variable
   // sigil (such as the underscore in room_hall or my_widget).
-  const target = cursor.linkTarget();
-  if (target) return editing(getPassageNameCompletions(workspace, target, cursor), target.start, target.end);
+  const linkWidget = workspace.widgets.getEffectiveWidget('link') !== undefined;
+  const argument = cursor.linkArgument(linkWidget);
+  if (argument) {
+    const items = getPassageNameCompletions(workspace, argument, linkWidget, passage.doc.context.macros);
+    if (items.length || !linkWidget) return editing(items, argument.start, argument.end);
+  }
   // `{_` starts a temporary-variable display, rather than a macro name.
   if (head && !head.typed.startsWith('_')) return typedEdit(getMacroCompletions(workspace), head.typed.length, /^[\w-]*/);
 
@@ -245,16 +249,14 @@ function linkable(name: string): boolean {
   return tokens.length === 1 && link.type === 'link' && link.target === name && !bracketLinkMismatch('label', name);
 }
 
-function getPassageNameCompletions(workspace: WorkspaceModel, target: LinkTarget, cursor: MarkupCursor): CompletionItem[] {
-  const widget = workspace.widgets.getEffectiveWidget('link');
-  const { prefix, suffix } = target;
-  const accepts = (name: string) => {
-    if (!widget) return !isSpecialPassage(name) && linkable(name);
-    // With a widget, check the rewritten span. In a bare link the text
-    // supplies both arguments, and either can be the passage parameter.
-    return passagePieces(prefix + name + suffix, cursor.passage.doc.context.macros).some(piece =>
-      piece.kind === 'passage' && !piece.nested && piece.macro === 'link' && piece.name === name && piece.offset === prefix.length);
-  };
+function getPassageNameCompletions(workspace: WorkspaceModel, { prefix, suffix }: LinkArgument, linkWidget: boolean,
+  macros: Parameters<typeof passagePieces>[1]): CompletionItem[] {
+  // In a bare link the text supplies both arguments. Probe the rewritten span
+  // to determine its role even when the user has yet to type a name.
+  const namesPassage = (name: string) => passagePieces(prefix + name + suffix, macros).some(piece =>
+    piece.kind === 'passage' && !piece.nested && piece.macro === 'link' && piece.name === name && piece.offset === prefix.length);
+  if (linkWidget && !namesPassage('Start')) return [];
+  const accepts = linkWidget ? namesPassage : (name: string) => !isSpecialPassage(name) && linkable(name);
   return workspace.getPassageDestinations().filter(p => accepts(p.name)).map(p => ({
     label: p.name,
     kind: 18, // CompletionItemKind.Reference

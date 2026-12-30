@@ -246,9 +246,10 @@ describe('getCompletions in half-typed and non-markup text', () => {
   });
 
   it.each([
-    ['[[Go->Hla¦]]', true], ['[[Go->Hla¦', true], ['[[Hla¦<-Go]]', true],
-    ['[[Hla¦]]', false], ['[[Hla¦', false],
-  ])('uses the effective link widget’s passage parameters in %s (#700)', (marked, separated) => {
+    ['[[Go->Hla¦]]', 'target'], ['[[Go->Hla¦', 'target'], ['[[Hla¦<-Go]]', 'target'],
+    ['[[Hla¦|Go]]', 'label'], ['[[Hla¦->Go', 'label'], ['[[Go<-Hla¦]]', 'label'],
+    ['[[Hla¦]]', 'both'], ['[[Hla¦', 'both'],
+  ])('uses the effective link widget’s passage parameters in %s (#700)', (marked, argument) => {
     const selected = (params: string | undefined) => {
       const widgets = params === undefined ? '' : `:: Widgets [widget]\n{widget "link" ${params}}Reader text{/widget}\n`;
       const body = marked.replace('¦', '');
@@ -261,10 +262,10 @@ describe('getCompletions in half-typed and non-markup text', () => {
       return item?.textEdit && TextDocument.applyEdits(doc, [item.textEdit as never]).split('\n').at(-1);
     };
     const completed = marked.replace('Hla¦', 'Hall');
-    expect(selected(undefined)).toBe(completed);
+    expect(selected(undefined)).toBe(argument === 'label' ? undefined : completed);
     expect(selected('@label @literal')).toBeUndefined();
-    expect(selected('@label @target:passage')).toBe(completed);
-    expect(selected('@target:passage @literal')).toBe(separated ? undefined : completed);
+    expect(selected('@label @target:passage')).toBe(argument === 'label' ? undefined : completed);
+    expect(selected('@target:passage @literal')).toBe(argument === 'target' ? undefined : completed);
   });
 });
 
