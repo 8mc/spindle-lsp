@@ -50,6 +50,25 @@ it('reports an oversized call by itself instead of silently succeeding (#269)', 
   expect((await checkProject('story.tw', undefined, dir)).results).toContainEqual(expect.objectContaining({ code: 'SP109', severity: 'error' }));
 });
 
+it('checks explicit constraints alongside discoverable runtime parameters (#708)', async () => {
+  const dir = project({ custom: { parameters: ['"yes"|"no"'] } });
+  const file = join(dir, 'story.tw');
+  writeFileSync(file, ':: StoryVariables\n:: Macros [script]\n'
+    + 'Story.defineMacro({name:"custom",parameters:[{name:"value",type:"string",required:true}],render(){return "";}});\n'
+    + ':: Start\n{custom "yes"}\n{custom "unexpected"}\n{custom "no" "extra"}\n');
+  const cli = spawnSync(process.execPath, [build.executable, 'check', file, '--format', 'json'], { cwd: dir, encoding: 'utf8' });
+  expect(cli.stderr).toBe('');
+  expect(cli.status).toBe(1);
+  const cliErrors = JSON.parse(cli.stdout).files.flatMap((entry: { diagnostics: unknown[] }) => entry.diagnostics);
+  const mcpErrors = (await checkProject('story.tw', undefined, dir)).results;
+  for (const errors of [cliErrors, mcpErrors]) {
+    expect(errors).toMatchObject([
+      { code: 'SP109', message: expect.stringContaining('{custom}: Expected literal') },
+      { code: 'SP109', message: expect.stringContaining('in {custom "no" "extra"}') },
+    ]);
+  }
+});
+
 it('accepts parent-owned clauses with configured same-named macros in CLI and MCP (#270)', async () => {
   const dir = project({ option: { parameters: ['number'] }, else: { parameters: ['number'] } });
   const file = join(dir, 'story.tw');

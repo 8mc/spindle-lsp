@@ -607,17 +607,13 @@ function resolveSymbolAtCursor(
 
 function conflictingRenameTargets(
   edits: ReadonlyMap<string, RenameEdit[]>,
-  { isCurrentEditTarget, isCurrentRenameSource }: PluginContext,
+  { isCurrentEditTarget }: PluginContext,
 ): ResponseError<void> | undefined {
   const byFile = new Map<string, string>();
   for (const uri of edits.keys()) {
     if (isCurrentEditTarget && !isCurrentEditTarget(uri)) {
       return new ResponseError(ErrorCodes.InvalidParams,
         `Cannot rename: the source path for ${uri} changed. Reopen the source before renaming.`);
-    }
-    if (isCurrentRenameSource && !isCurrentRenameSource(uri)) {
-      return new ResponseError(ErrorCodes.InvalidParams,
-        `Cannot rename: ${uri} changed or could not be read. Reopen the source before renaming.`);
     }
     if (edits.size < 2) continue;
     if (!uri.startsWith('file:')) continue;
@@ -663,6 +659,16 @@ export const renamePlugin: SpindlePlugin = {
         const finish = () => {
           if ([...edits.keys()].some(uri => ctx.isSharedPassageSource?.(uri))) {
             return new ResponseError(ErrorCodes.InvalidParams, 'Cannot rename: an edited source also belongs to another active story project.');
+          }
+          const isCurrentSource = ctx.isCurrentIndexedSource;
+          if (edits.size && isCurrentSource) {
+            // Even a source without a planned edit can have gained a reference or declaration.
+            const changed = workspace.documents.getUris().find(source =>
+              workspace.sharesStoryScope(uri, source) && !isCurrentSource(source));
+            if (changed !== undefined) {
+              return new ResponseError(ErrorCodes.InvalidParams,
+                `Cannot rename: ${changed} changed or could not be read. Reopen the source before renaming.`);
+            }
           }
           return conflictingRenameTargets(edits, ctx) ?? edit;
         };

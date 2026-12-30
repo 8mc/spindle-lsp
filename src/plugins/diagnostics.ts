@@ -162,14 +162,14 @@ function computeDocumentDiagnostics(uri: string, workspace: WorkspaceModel, opti
   }
   if (doc.passages.length === 0) return diagnostics;
 
-  const { effective, getPassageNames } = story;
+  const { effective } = story;
   const parentReports: ParentReports = new Map();
   for (const passage of doc.passages) {
     if (!effective.has(passage.passage)) continue;
     attempt(() => markupDiagnostics(passage, story, workspace));
     attempt(() => variableDiagnostics(passage, story));
     attempt(() => structureDiagnostics(passage, story, workspace, parentReports));
-    attempt(() => argumentDiagnostics(passage, workspace, getPassageNames));
+    attempt(() => argumentDiagnostics(passage, workspace, story));
     attempt(() => widgetDiagnostics(passage, story, workspace));
     attempt(() => linkDiagnostics(passage));
   }
@@ -322,10 +322,7 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     const passage = validationPassages[Number(diagnostic.file)];
     if (!passage) continue;
     const html = imported.get(passage);
-    if (html) {
-      reportImport(html, markupCode(passage, diagnostic, workspace), diagnostic.message);
-      continue;
-    }
+    if (html) reportImport(html, markupCode(passage, diagnostic, workspace), diagnostic.message);
     const list = markup.get(passage);
     if (list) list.push(diagnostic);
     else markup.set(passage, [diagnostic]);
@@ -369,7 +366,7 @@ function buildReport(documents: readonly DocumentMarkup[], workspace: WorkspaceM
     }
     if (!isRuntimePassage(passage.passage)) continue;
     const diagnostics = structureDiagnostics(passage, report, workspace, parentReports)
-      .concat(argumentDiagnostics(passage, workspace, getPassageNames), widgetDiagnostics(passage, report, workspace),
+      .concat(argumentDiagnostics(passage, workspace, report), widgetDiagnostics(passage, report, workspace),
         linkDiagnostics(passage));
     for (const diagnostic of diagnostics) {
       reportImport(html, diagnostic.code, diagnostic.message);
@@ -1101,19 +1098,19 @@ const SPINDLE_MACROS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Spindle declares the parameters of the macros it defines, and reports
- * arguments that do not have their form (`argument-error`, SP109). A macro
- * that only the project's configuration describes has `parameters` in the
- * registry's format instead, and the language server checks its arguments
- * against those.
+ * Explicit project schemas can constrain values that Spindle accepts. When
+ * Spindle already reported an argument error for the call, use that report.
  */
-function argumentDiagnostics(passage: PassageMarkup, workspace: WorkspaceModel, getPassageNames: () => ReadonlySet<string>): CodedDiagnostic[] {
+function argumentDiagnostics(passage: PassageMarkup, workspace: WorkspaceModel, { markup, getPassageNames }: StoryReport): CodedDiagnostic[] {
   const diagnostics: CodedDiagnostic[] = [];
+  const runtimeErrors = new Set(markup.get(passage)?.filter(diagnostic => diagnostic.code === 'argument-error')
+    .map(diagnostic => diagnostic.start));
 
   for (const token of passage.invocations) {
     const info = workspace.getEffectiveMacro(token.name);
-    if (!info?.parameters || info.skipArgs || info.parameterDefs?.length) continue;
-    if (SPINDLE_MACROS.has(token.name.toLowerCase()) && !workspace.macros.hasDiscoveredMacro(token.name)) continue;
+    if (!info?.parameters || info.skipArgs || runtimeErrors.has(token.argsStart)) continue;
+    if (!workspace.macros.hasConfiguredParameters(token.name) && (info.parameterDefs?.length
+      || (SPINDLE_MACROS.has(token.name.toLowerCase()) && !workspace.macros.hasDiscoveredMacro(token.name)))) continue;
 
     const params = workspace.macros.getParameters(token.name);
     if (!params) continue;

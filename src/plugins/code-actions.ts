@@ -47,6 +47,7 @@ export interface CodeActionOptions {
   openDocument?: PluginContext['openDocument'];
   isSharedPassageSource?: PluginContext['isSharedPassageSource'];
   hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
+  isCurrentIndexedSource?: PluginContext['isCurrentIndexedSource'];
   /** Rewritten passage characters to validate eagerly per project; selection uses Infinity. */
   passageEditBudget?: number;
   /** Match the published message when a client drops diagnostic data. */
@@ -544,7 +545,7 @@ function declareVariable(diag: SpindleDiagnostic, sigil: '$' | '%', declare: (si
 function prepareDeclaration(workspace: WorkspaceModel, sigil: '$' | '%', options: CodeActionOptions): MacroConfigAction | null {
   const opposite = sigil === '$' ? workspace.variables.getDeclaredTransient() : workspace.variables.getDeclared();
   const passage = workspace.getVariableDeclarationPassage(sigil === '$' ? 'StoryVariables' : 'StoryTransients');
-  if (!passage) return null;
+  if (!passage || options.isCurrentIndexedSource?.(passage.uri) === false) return null;
   const text = workspace.documents.getText(passage.uri);
   if (text === undefined) return null;
 
@@ -720,6 +721,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         openDocument: ctx.openDocument,
         isSharedPassageSource: ctx.isSharedPassageSource,
         hasVariableDeclarationConflict: ctx.hasVariableDeclarationConflict,
+        isCurrentIndexedSource: ctx.isCurrentIndexedSource,
         ...options,
       });
     const canApply = (action: CodeAction, canEdit: (uri: string) => boolean) =>
