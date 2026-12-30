@@ -22,7 +22,7 @@ export interface DocSymbol {
  * Returns:
  *  - Passages as Namespace symbols (full passage range)
  *  - Widget definitions inside [widget] passages as nested Function symbols
- *  - Variable declarations in StoryVariables as nested Variable symbols
+ *  - Story and transient declarations as nested Variable symbols
  */
 export function computeDocumentSymbols(uri: string, workspace: WorkspaceModel): DocSymbol[] {
   const text = workspace.documents.getText(uri);
@@ -31,7 +31,6 @@ export function computeDocumentSymbols(uri: string, workspace: WorkspaceModel): 
   const passages = workspace.passages.getPassagesInDocument(uri);
   if (passages.length === 0) return [];
 
-  const storyVarsPassage = workspace.getVariableDeclarationPassage('StoryVariables');
   const lines = splitLines(text);
   const symbols: DocSymbol[] = [];
 
@@ -78,15 +77,14 @@ export function computeDocumentSymbols(uri: string, workspace: WorkspaceModel): 
       });
     }
 
-    // Variable declarations in StoryVariables
-    if (passage === storyVarsPassage) {
-      const markup = workspace.markup.get(uri)?.passages.find(markup => markup.passage === passage);
-      for (const declaration of markup?.declarations.declarations ?? []) {
-        // The sigil is part of the declaration as written, one character before the name
-        const nameStart = markup!.position(declaration.nameStart - 1);
-        const line = nameStart.line;
+    const markup = passage === workspace.getVariableDeclarationPassage(passage.name)
+      ? workspace.markup.get(uri)?.passages[index] : undefined;
+    if (markup) {
+      for (const declaration of markup.declarations.declarations) {
+        const line = markup.position(declaration.nameStart).line;
+        const sigil = markup.content[declaration.nameStart - 1];
         passageSymbol.children!.push({
-          name: '$' + declaration.name,
+          name: sigil + declaration.name,
           kind: SymbolKind.Variable,
           range: {
             start: { line, character: 0 },
@@ -94,7 +92,7 @@ export function computeDocumentSymbols(uri: string, workspace: WorkspaceModel): 
           },
           selectionRange: {
             start: { line, character: 0 },
-            end: markup!.position(declaration.nameEnd),
+            end: markup.position(declaration.nameEnd),
           },
         });
       }

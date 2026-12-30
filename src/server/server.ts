@@ -118,12 +118,13 @@ export function startServer(args: string[]): void {
   let rootless: ReturnType<typeof routeRootlessProjects> | undefined;
   connection.onInitialize(params => {
     const options = (params.initializationOptions ?? {}) as Partial<SpindleConfig>;
-    const root = options.workspaceRoot ?? params.workspaceFolders?.[0]?.uri ?? params.rootUri;
+    const rootUri = options.workspaceRoot ?? params.workspaceFolders?.[0]?.uri ?? params.rootUri;
+    const root = rootUri === undefined ? params.rootPath : rootUri === null ? null : uriToFsPath(rootUri);
     if (root == null) {
       rootless = routeRootlessProjects(connection, params);
       session = rootless.drafts;
     } else {
-      session = createProjectSession(connection, params, resolve(uriToFsPath(root)));
+      session = createProjectSession(connection, params, resolve(root));
     }
     return { capabilities: session.capabilities };
   });
@@ -1267,7 +1268,9 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         || (inCompilerInput && (isTweeFile(fsPath) || isCompilerScript(fsPath) || compilerInputs.has(fsPath))))) {
         const target = realPath(fsPath);
         const selected = target !== undefined && compilerPaths.has(target);
-        if (membershipChange || !selected || (selectedIdentity !== undefined && selectedIdentity !== target)
+        // A deduplicated spelling can have no saved identity. A link through
+        // that spelling can still move an existing target to a new slot.
+        if (membershipChange || !selected || target !== (selectedIdentity ?? fsPath)
           || (compilerProject?.media?.length && isStorySource(target))) rootsChanged = true;
         if (selected) fsPath = target;
       }

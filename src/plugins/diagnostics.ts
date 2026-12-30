@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import {
   builtinMacros,
   effectiveWidgetDefinitions,
+  isSpecialPassage,
   lexJs,
   macroArgumentSpans,
   pairMarkup,
@@ -445,12 +446,15 @@ function storyDataDiagnostics(documents: readonly DocumentMarkup[], workspace: W
     } else if (entry && workspace.tagAliases) {
       compiled = { ...story, passages: story.passages.map(p => p.name === entry.name ? { ...p, tags: entry.tags ?? [] } : p) };
     }
-    const diagnostics = startPassageDiagnostics(compiled, start);
-    if (diagnostics.length) {
+    const messages = startPassageDiagnostics(compiled, start).map(d => d.message);
+    if (!messages.length && isSpecialPassage(start)) {
+      messages.push(`Special passage "${start}" cannot be the story start.`);
+    }
+    if (messages.length) {
       report.entry = {
         location: markup && { uri: markup.doc.uri, range: markup.passage.nameRange },
         importedUri: (importedEntry ?? imported)?.sourceUri,
-        messages: diagnostics.map(d => d.message),
+        messages,
         batchOnly,
       };
     }

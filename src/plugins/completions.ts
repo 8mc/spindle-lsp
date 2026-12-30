@@ -1,12 +1,12 @@
 import type { CompletionItem } from 'vscode-languageserver';
-import { isSpecialPassage, lexJs, pieceOffset, tokenizeMarkupTolerant, type CompletionContainer } from '@rohal12/spindle/tooling';
+import { isSpecialPassage, lexJs, passagePieces, pieceOffset, tokenizeMarkupTolerant, type CompletionContainer } from '@rohal12/spindle/tooling';
 import { widgetSources } from '../core/markup/widgets.js';
 import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { encodeStringLiteralBody } from '../core/parsing/js-string-literal.js';
 import { bracketLinkMismatch } from '../core/parsing/link-runtime.js';
-import { markupAt, type MarkupCursor } from './markup-cursor.js';
+import { markupAt, type LinkArgument, type MarkupCursor } from './markup-cursor.js';
 import { variableUses } from './markup-symbols.js';
 
 // ---------------------------------------------------------------------------
@@ -77,14 +77,20 @@ function completeDocument(uri: string, position: Position, workspace: WorkspaceM
 
   // A link target or macro head is a name, even when it contains a variable
   // sigil (such as the underscore in room_hall or my_widget).
-  const target = cursor.linkTarget();
-  if (target) return editing(getPassageNameCompletions(workspace), target.start, target.end);
+  const linkWidget = workspace.widgets.getEffectiveWidget('link') !== undefined;
+  const argument = cursor.linkArgument(linkWidget);
+  const inLabel = argument && cursor.regions[0].text;
+  const labelContext = inLabel ? passage.completionAt(at) : undefined;
+  if (argument && !(inLabel && (head || labelContext?.kind === 'code'))) {
+    const items = getPassageNameCompletions(workspace, argument, linkWidget, passage.doc.context.macros);
+    if (items.length || !linkWidget) return editing(items, argument.start, argument.end);
+  }
   // `{_` starts a temporary-variable display, rather than a macro name.
   if (head && !head.typed.startsWith('_')) return typedEdit(getMacroCompletions(workspace), head.typed.length, /^[\w-]*/);
 
   // The runtime owns which prefixes are executable, including unfinished
   // expressions and decoded code nested in labels and attribute values.
-  const context = passage.completionAt(at);
+  const context = labelContext ?? passage.completionAt(at);
   if (context.kind !== 'code') return [];
   const identifier = context.identifier;
   if (!identifier) return [];
@@ -245,8 +251,15 @@ function linkable(name: string): boolean {
   return tokens.length === 1 && link.type === 'link' && link.target === name && !bracketLinkMismatch('label', name);
 }
 
-function getPassageNameCompletions(workspace: WorkspaceModel): CompletionItem[] {
-  return workspace.getPassageDestinations().filter(p => !isSpecialPassage(p.name) && linkable(p.name)).map(p => ({
+function getPassageNameCompletions(workspace: WorkspaceModel, { prefix, suffix }: LinkArgument, linkWidget: boolean,
+  macros: Parameters<typeof passagePieces>[1]): CompletionItem[] {
+  // In a bare link the text supplies both arguments. Probe the rewritten span
+  // to determine its role even when the user has yet to type a name.
+  const namesPassage = (name: string) => passagePieces(prefix + name + suffix, macros).some(piece =>
+    piece.kind === 'passage' && !piece.nested && piece.macro === 'link' && piece.name === name && piece.offset === prefix.length);
+  if (linkWidget && !namesPassage('Start')) return [];
+  const accepts = linkWidget ? namesPassage : (name: string) => !isSpecialPassage(name) && linkable(name);
+  return workspace.getPassageDestinations().filter(p => accepts(p.name)).map(p => ({
     label: p.name,
     kind: 18, // CompletionItemKind.Reference
     detail: 'uri' in p ? p.uri : 'text' in p ? 'Imported HTML passage' : 'Compiler-generated media',
