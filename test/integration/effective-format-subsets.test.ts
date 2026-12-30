@@ -940,6 +940,62 @@ it('formats compiler-listed Twee aliases and reports the compiler spelling (#492
   expect(readFileSync(target, 'utf8')).toBe(':: Start\n{unknownMacro}\n');
 });
 
+it('formats an explicit Twee alias without compiler source selection (#703)', async () => {
+  const target = join(directory, 'story.txt');
+  const alias = 'story.twee';
+  const source = '::  Start\nHello\n';
+  writeFileSync(target, source);
+  symlinkSync('story.txt', join(directory, alias));
+
+  const check = cli('format', '--check', alias);
+  expect(check.status, check.stderr).toBe(1);
+  expect(check.stdout).toContain(alias);
+  expect(cli('format', alias).status).toBe(0);
+  expect(readFileSync(target, 'utf8')).toBe(':: Start\nHello\n');
+
+  writeFileSync(target, source);
+  await withMcp(async client => {
+    const args = { path: alias };
+    const result = await client.callTool({ name: 'spindle_format_check', arguments: args });
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining(alias) });
+    expect((await client.callTool({ name: 'spindle_format', arguments: args })).isError).toBeFalsy();
+  });
+  expect(readFileSync(target, 'utf8')).toBe(':: Start\nHello\n');
+});
+
+it.each(['script.js', 'theme.css'])('rejects Twee aliases to compiler-selected %s (#703)', async compilerPath => {
+  const source = '/*\n::  Example\n*/\n';
+  writeFileSync(join(directory, 'source.txt'), source);
+  symlinkSync('source.txt', join(directory, compilerPath));
+  symlinkSync('source.txt', join(directory, 'alias.tw'));
+  writeFileSync(join(directory, 'draft.tw'), '::  Draft\n');
+  writeFileSync(join(directory, 'twee-ts.config.json'), JSON.stringify({ sources: [compilerPath] }));
+
+  const result = cli('format', 'draft.tw', 'alias.tw');
+  expect(result.stderr).toContain('Expected a .tw or .twee file:');
+  expect(result.status).toBe(2);
+  await withMcp(async client => {
+    const response = await client.callTool({ name: 'spindle_format', arguments: { path: 'alias.tw' } });
+    expect(response.isError).toBe(true);
+  });
+  expect(readFileSync(join(directory, 'source.txt'), 'utf8')).toBe(source);
+  expect(readFileSync(join(directory, 'draft.tw'), 'utf8')).toBe('::  Draft\n');
+});
+
+it('rejects a Twee alias to the invoking compiler’s stylesheet in another project (#703)', () => {
+  mkdirSync(join(directory, 'assets'));
+  writeFileSync(join(directory, 'assets/package.json'), '{}');
+  const source = '/*\n::  Example\n*/\n';
+  const stylesheet = join(directory, 'assets/theme.css');
+  writeFileSync(stylesheet, source);
+  symlinkSync('assets/theme.css', join(directory, 'alias.tw'));
+  writeFileSync(join(directory, 'twee-ts.config.json'), '{"sources":["assets/theme.css"]}');
+
+  expect(cli('format', 'alias.tw')).toMatchObject({ status: 2, stderr: expect.stringContaining('Expected a .tw or .twee file:') });
+  expect(readFileSync(stylesheet, 'utf8')).toBe(source);
+});
+
 it('matches Prettier overrides against the selected Twee alias (#533)', async () => {
   const target = join(directory, 'story.txt');
   const source = ':: JS [script]\nconst x="hello";\n:: Start\n';

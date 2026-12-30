@@ -607,13 +607,17 @@ function resolveSymbolAtCursor(
 
 function conflictingRenameTargets(
   edits: ReadonlyMap<string, RenameEdit[]>,
-  isCurrentEditTarget: PluginContext['isCurrentEditTarget'],
+  { isCurrentEditTarget, isCurrentRenameSource }: PluginContext,
 ): ResponseError<void> | undefined {
   const byFile = new Map<string, string>();
   for (const uri of edits.keys()) {
     if (isCurrentEditTarget && !isCurrentEditTarget(uri)) {
       return new ResponseError(ErrorCodes.InvalidParams,
         `Cannot rename: the source path for ${uri} changed. Reopen the source before renaming.`);
+    }
+    if (isCurrentRenameSource && !isCurrentRenameSource(uri)) {
+      return new ResponseError(ErrorCodes.InvalidParams,
+        `Cannot rename: ${uri} changed or could not be read. Reopen the source before renaming.`);
     }
     if (edits.size < 2) continue;
     if (!uri.startsWith('file:')) continue;
@@ -660,7 +664,7 @@ export const renamePlugin: SpindlePlugin = {
           if ([...edits.keys()].some(uri => ctx.isSharedPassageSource?.(uri))) {
             return new ResponseError(ErrorCodes.InvalidParams, 'Cannot rename: an edited source also belongs to another active story project.');
           }
-          return conflictingRenameTargets(edits, ctx.isCurrentEditTarget) ?? edit;
+          return conflictingRenameTargets(edits, ctx) ?? edit;
         };
         if (symbol?.kind === 'passage' && edits.size && checkMedia && workspace.compilerMedia.length) {
           const generation = workspace.markup.generation;

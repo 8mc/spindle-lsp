@@ -578,6 +578,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       documentLanguageId: uri => editorDocument(uri)?.languageId,
       isCurrentEditTarget: uri => !isSecondarySource(uri)
         && sourceIdentity(uri) === (editorIdentity(uri) ?? canonicalSourceUri(uri)),
+      isCurrentRenameSource,
       publishDiagnostics: routing?.publishDiagnostics,
       diagnosticsActive: routing?.diagnosticsActive,
       isSharedPassageSource: (uri, options) => isSecondarySource(uri) || !!routing?.isSharedPassageSource?.(uri, options),
@@ -977,6 +978,19 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
 
   function diskSourceEncoding(path: string) {
     return compilerPaths?.has(path) ? 'compiler' : 'utf8';
+  }
+
+  function isCurrentRenameSource(uri: string): boolean {
+    const indexedText = workspace.documents.getText(uri);
+    const editor = editorDocument(uri);
+    if (editor) return editor.getText() === indexedText;
+    if (!uri.startsWith('file:')) return true;
+    const path = uriToFsPath(uri);
+    try {
+      return readRegularFile(path, undefined, diskSourceEncoding(path)) === indexedText;
+    } catch {
+      return false;
+    }
   }
 
   function readDiskSource(uri: string, fsPath: string): string | undefined {

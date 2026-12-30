@@ -208,12 +208,19 @@ export async function resolveInputTargets(
   const project = entries.length > 0
     ? await resolveBatchProject([...selectedPaths.keys()], realCwd, entries, loadCompiler)
     : { root: cwd };
-  const compilerSources = project.compilerProject?.sources;
+  // A standalone draft still cannot make a compiler script or asset into Twee.
+  const compilerProject = tweeOnly && project.standalone ? await loadCompiler(project.root) : project.compilerProject;
+  const invokingSources = tweeOnly && project.root !== invokingRoot
+    ? (await loadCompiler(invokingRoot).catch(() => undefined))?.sourcePaths : undefined;
   const targets = new Map<string, string>();
   const sourceType = (path: string) => isTweeFile(path) ? 'story' : isMacroSource(path) ? 'macro' : undefined;
   for (const [target, path] of entries) {
-    const kind = compilerSources?.get(target) ?? (isCompilerHtmlSource(project.compilerProject, target) ? 'html' : undefined);
-    if (tweeOnly && (kind ? kind !== 'story' : !isTweeFile(path) || !isTweeFile(target))) {
+    const kind = compilerProject?.sources?.get(target) ?? (isCompilerHtmlSource(compilerProject, target) ? 'html' : undefined);
+    const type = sourceType(path);
+    const canFormat = kind ? kind === 'story' : type === 'story'
+      && !compilerProject?.sourcePaths?.has(target) && !isMacroSource(target) && !isCompilerHtml(target)
+      && (isTweeFile(target) || !invokingSources?.has(target));
+    if (tweeOnly && !canFormat) {
       throw new Error(`Expected a .tw or .twee file: ${path}`);
     }
     const previous = targets.get(target);
@@ -223,7 +230,6 @@ export async function resolveInputTargets(
       continue;
     }
     const previousType = previous && sourceType(previous);
-    const type = sourceType(path);
     const conflict = [target, previous].find(other => {
       const otherType = other && sourceType(other);
       return type && otherType && type !== otherType;
