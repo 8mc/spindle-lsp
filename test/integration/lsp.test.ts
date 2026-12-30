@@ -1307,6 +1307,57 @@ describe('Integration: LSP server over stdio', () => {
     await expect(rename()).rejects.toThrow(`Cannot rename: ${otherUri} changed or could not be read.`);
   });
 
+  it.each([
+    ['new-chapter.tw', ':: New Chapter\n[[Hall]]\n', undefined, /new-chapter\.tw.*not been indexed/],
+    ['new-chapter.tw', ':: New Chapter\n[[Hall]]\n', '{"sources":["."]}', /compiler project or its inputs changed/],
+    ['base.html', '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+      + '<tw-passagedata pid="1" name="Library">[[Hall]]</tw-passagedata></tw-storydata>',
+    '{"sources":["base.html","story.tw"]}', /compiler project or its inputs changed/],
+    ['twee-ts.config.json', '{"sources":["story.tw"],"startPassage":"Hall"}',
+      '{"sources":["story.tw"]}', /compiler project or its inputs changed/],
+  ])('rejects rename after an unreported change to %s (#711, #714, #715)', async (file, updated, config, error) => {
+    const story = ':: Start\n:: Hall\n';
+    const dir = makeTempWorkspace({
+      'package.json': '{}', 'story.tw': story,
+      ...(config && { 'twee-ts.config.json': config }),
+      ...(file === 'base.html' && { 'base.html': updated.replace('[[Hall]]', 'Quiet') }),
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const rename = () => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 1, character: 4 }, newName: 'Garden',
+    });
+    expect(Object.keys((await rename()).changes!)).toEqual([uri]);
+    writeFileSync(join(dir, file), updated);
+    await expect(rename()).rejects.toThrow(error);
+  });
+
+  it('validates the closed source of a saved quick fix before applying it (#716)', async () => {
+    const story = ':: StoryVariables\n:: Start\n{prnit "hello"}\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story });
+    const session = await startLsp(dir, {}, { textDocument: {}, workspace: { applyEdit: true } });
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const [diagnostic] = await session.waitForDiagnostics(uri, hasCode('SP100'));
+    const actions = await session.conn.sendRequest<NonNullable<CodeAction['command']>[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    const command = actions.find(action => action.title === "Change to '{print}'");
+    expect(command).toBeDefined();
+    const edits: WorkspaceEdit[] = [];
+    session.conn.onRequest('workspace/applyEdit', ({ edit }: { edit: WorkspaceEdit }) => {
+      edits.push(edit);
+      return { applied: true };
+    });
+    await didClose(session, uri);
+    await session.conn.sendRequest('workspace/executeCommand', command);
+    expect(edits).toHaveLength(1);
+    writeFileSync(join(dir, 'story.tw'), story.replace('{prnit', 'prefix {prnit'));
+    await session.conn.sendRequest('workspace/executeCommand', command);
+    expect(edits).toHaveLength(1);
+  });
+
   it('withholds a declaration quick fix until the moved passage is indexed (#707)', async () => {
     const story = ':: Start\n{$missing}\n';
     const defaults = ':: StoryVariables\n$other = 0\n:: Unrelated\n';
@@ -3478,6 +3529,26 @@ describe('Integration: LSP server over stdio', () => {
     await watchedFileChanged(session, configured ? uriFor(folder, 'format.js') : uriFor(dir, formats), 1);
     await session.waitForDiagnostics(uri, hasCode('SP100'));
     expect(await format()).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Start') })]);
+  });
+
+  it.each(['formatting', 'rangeFormatting'])('checks closed StoryData before returning %s edits (#717)', async method => {
+    const source = '::  Start\nhello\n';
+    const metadata = ':: StoryData\n{"format":"Spindle"}\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': source, 'metadata.tw': metadata });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, source);
+    const format = () => session.conn.sendRequest<TextEdit[] | null>(`textDocument/${method}`, {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+      ...(method === 'rangeFormatting' && { range: {
+        start: { line: 0, character: 0 }, end: { line: 0, character: 9 },
+      } }),
+    });
+    expect(await format()).toHaveLength(1);
+    writeFileSync(join(dir, 'metadata.tw'), metadata.replace('Spindle', 'SugarCube'));
+    expect(await format()).toBeNull();
+    writeFileSync(join(dir, 'metadata.tw'), metadata);
+    expect(await format()).toHaveLength(1);
   });
 
   it.each(['formatting', 'rangeFormatting'])('discards %s edits when the buffer changes on the server (#565)', async method => {

@@ -392,6 +392,40 @@ describe('N-sig: active signature follows typed arguments; parameters are named'
     expect(helpWith('{set $a to 1, $b to 2 ').activeParameter).toBe(0);
   });
 
+  it.each([
+    ['...string &+ number', '"a" "b" 7', [0, 0, 1]],
+    ['...number &+ number', '1 2 3', [0, 0, 1]],
+    ['...string &+ number', '7', [1]],
+    ['...(string &+ bool) &+ number', '"a" true "b" false 7', [0, 1, 0, 1, 2]],
+  ])('highlights the declared slot for each argument in %s (#713)', (schema, args, expected) => {
+    const parts = args.split(' ');
+    const body = `{pick ${args}}`;
+    const ws = new WorkspaceModel();
+    ws.initialize(new Map([[uri, `:: Start\n${body}`]]));
+    ws.macros.loadConfig({ pick: { parameters: [schema] } });
+    let character = '{pick '.length;
+    for (const [index, part] of parts.entries()) {
+      character += part.length;
+      const result = getSignatureHelp(uri, { line: 1, character }, ws)!;
+      expect(result.activeParameter).toBe(expected[index]);
+      character++;
+    }
+  });
+
+  it('retains the matching signature when alternatives share a repeated slot', () => {
+    const r = helpWith('{pick true "a" "b"', { pick: { parameters: ['(string | bool) &+ ...string'] } });
+    expect(names(r)).toEqual(['bool', '...string']);
+    expect(r.activeParameter).toBe(1);
+  });
+
+  it('selects the overload that matched before a shared suffix after repetition', () => {
+    const r = helpWith('{pick true false 1 2 false', {
+      pick: { parameters: ['(string | (bool &+ bool)) &+ ...number &+ bool'] },
+    });
+    expect(names(r)).toEqual(['bool', 'bool', '...number', 'bool']);
+    expect(r.activeParameter).toBe(3);
+  });
+
   it('N-sig-name-1: parameters carry descriptive names and documentation, not slot type names', () => {
     const r = helpWith('{textbox $name ');
     const [variable, placeholder] = r.signatures[0].parameters;

@@ -40,6 +40,7 @@ export interface Region {
 export interface EnclosingMacro {
   name: string;
   argsBefore: string;
+  rawArgs: string;
   /** Contextual dispatch, including a head still being typed. */
   invocation: boolean;
 }
@@ -170,7 +171,7 @@ export class MarkupCursor {
     const argsBefore = this.at >= token.argsEnd
       ? token.rawArgs + (token.argsEnd < this.at ? ' ' : '')
       : view.text.slice(viewIndex(view, token.argsStart), viewIndex(view, this.at));
-    return { name: call.token.name, invocation: call.kind === 'invocation', argsBefore };
+    return { name: token.name, invocation: call.kind === 'invocation', argsBefore, rawArgs: token.rawArgs };
   }
 
   /**
