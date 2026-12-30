@@ -1,12 +1,12 @@
 import type { CompletionItem } from 'vscode-languageserver';
-import { isSpecialPassage, lexJs, pieceOffset, tokenizeMarkupTolerant, type CompletionContainer } from '@rohal12/spindle/tooling';
+import { isSpecialPassage, lexJs, passagePieces, pieceOffset, tokenizeMarkupTolerant, type CompletionContainer } from '@rohal12/spindle/tooling';
 import { widgetSources } from '../core/markup/widgets.js';
 import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { encodeStringLiteralBody } from '../core/parsing/js-string-literal.js';
 import { bracketLinkMismatch } from '../core/parsing/link-runtime.js';
-import { markupAt, type MarkupCursor } from './markup-cursor.js';
+import { markupAt, type LinkTarget, type MarkupCursor } from './markup-cursor.js';
 import { variableUses } from './markup-symbols.js';
 
 // ---------------------------------------------------------------------------
@@ -78,7 +78,7 @@ function completeDocument(uri: string, position: Position, workspace: WorkspaceM
   // A link target or macro head is a name, even when it contains a variable
   // sigil (such as the underscore in room_hall or my_widget).
   const target = cursor.linkTarget();
-  if (target) return editing(getPassageNameCompletions(workspace), target.start, target.end);
+  if (target) return editing(getPassageNameCompletions(workspace, target, cursor), target.start, target.end);
   // `{_` starts a temporary-variable display, rather than a macro name.
   if (head && !head.typed.startsWith('_')) return typedEdit(getMacroCompletions(workspace), head.typed.length, /^[\w-]*/);
 
@@ -245,8 +245,17 @@ function linkable(name: string): boolean {
   return tokens.length === 1 && link.type === 'link' && link.target === name && !bracketLinkMismatch('label', name);
 }
 
-function getPassageNameCompletions(workspace: WorkspaceModel): CompletionItem[] {
-  return workspace.getPassageDestinations().filter(p => !isSpecialPassage(p.name) && linkable(p.name)).map(p => ({
+function getPassageNameCompletions(workspace: WorkspaceModel, target: LinkTarget, cursor: MarkupCursor): CompletionItem[] {
+  const widget = workspace.widgets.getEffectiveWidget('link');
+  const { prefix, suffix } = target;
+  const accepts = (name: string) => {
+    if (!widget) return !isSpecialPassage(name) && linkable(name);
+    // With a widget, check the rewritten span. In a bare link the text
+    // supplies both arguments, and either can be the passage parameter.
+    return passagePieces(prefix + name + suffix, cursor.passage.doc.context.macros).some(piece =>
+      piece.kind === 'passage' && !piece.nested && piece.macro === 'link' && piece.name === name && piece.offset === prefix.length);
+  };
+  return workspace.getPassageDestinations().filter(p => accepts(p.name)).map(p => ({
     label: p.name,
     kind: 18, // CompletionItemKind.Reference
     detail: 'uri' in p ? p.uri : 'text' in p ? 'Imported HTML passage' : 'Compiler-generated media',

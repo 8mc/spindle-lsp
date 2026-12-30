@@ -244,6 +244,28 @@ describe('getCompletions in half-typed and non-markup text', () => {
     expect(at(doc, 1, 15)).toEqual(['Start', 'Second']);
     expect(at(doc, 1, 18)).toEqual([]);
   });
+
+  it.each([
+    ['[[Go->Hla¦]]', true], ['[[Go->Hla¦', true], ['[[Hla¦<-Go]]', true],
+    ['[[Hla¦]]', false], ['[[Hla¦', false],
+  ])('uses the effective link widget’s passage parameters in %s (#700)', (marked, separated) => {
+    const selected = (params: string | undefined) => {
+      const widgets = params === undefined ? '' : `:: Widgets [widget]\n{widget "link" ${params}}Reader text{/widget}\n`;
+      const body = marked.replace('¦', '');
+      const content = `:: Hall\n${widgets}:: Start\n${body}`;
+      const ws = createWorkspace({ name: 'test.tw', content });
+      const doc = TextDocument.create('file:///test.tw', 'twee', 1, content);
+      const position = doc.positionAt(content.length - body.length + marked.indexOf('¦'));
+      const item = getCompletions(doc.uri, position, undefined, ws).find(item => item.label === 'Hall');
+      ws.dispose();
+      return item?.textEdit && TextDocument.applyEdits(doc, [item.textEdit as never]).split('\n').at(-1);
+    };
+    const completed = marked.replace('Hla¦', 'Hall');
+    expect(selected(undefined)).toBe(completed);
+    expect(selected('@label @literal')).toBeUndefined();
+    expect(selected('@label @target:passage')).toBe(completed);
+    expect(selected('@target:passage @literal')).toBe(separated ? undefined : completed);
+  });
 });
 
 

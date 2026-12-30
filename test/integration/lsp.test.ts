@@ -721,7 +721,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Spawn the server, run initialize/initialized, and return a session. */
 async function startLsp(
-  rootDir: string | null,
+  rootDir: string | null | { rootPath: string; rootUri?: string | null },
   initializationOptions: Record<string, unknown> = {},
   capabilities: Record<string, unknown> = {},
   folders?: string[],
@@ -769,7 +769,8 @@ async function startLsp(
 
   const initialized = await conn.sendRequest<InitializeResult>('initialize', {
     processId: process.pid,
-    rootUri: rootDir === null ? null : pathToFileURL(rootDir).toString(),
+    ...(rootDir !== null && typeof rootDir === 'object' ? rootDir
+      : { rootUri: rootDir === null ? null : pathToFileURL(rootDir).href }),
     capabilities: {
       textDocument: {
         codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } },
@@ -1000,6 +1001,30 @@ describe('Integration: LSP server over stdio', () => {
     expect(edits).toHaveLength(1);
   });
 
+  it.each([false, true])('recovers diagnostic data for literal actions (applyEdit=%s, #697)', async applyEdit => {
+    const story = ':: StoryVariables\n:: Start\n[[Hlal]]\n:: Hall\n';
+    const dir = makeTempWorkspace({ 'story.tw': story });
+    const uri = uriFor(dir, 'story.tw');
+    const session = await startLsp(dir, {}, {
+      textDocument: {
+        codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } } },
+        publishDiagnostics: { dataSupport: false },
+      },
+      workspace: { applyEdit },
+    });
+    await didOpen(session, uri, story);
+    const [published] = await session.waitForDiagnostics(uri, hasCode('SP300'));
+    const { data, ...diagnostic } = published;
+    expect(data).toBeDefined();
+    const actions = (candidate: LspDiagnostic) => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: candidate.range, context: { diagnostics: [candidate] },
+    });
+    expect(await actions(diagnostic)).toEqual(["Change to 'Hall'", "Create passage 'Hlal'"].map(title =>
+      expect.objectContaining({ title, kind: 'quickfix', edit: expect.any(Object), diagnostics: [diagnostic] })));
+    expect(await actions({ ...diagnostic, message: 'Stale message' })).toEqual([]);
+    expect(await actions({ ...diagnostic, range: { ...diagnostic.range, start: { line: 2, character: 0 } } })).toEqual([]);
+  });
+
   it.each([undefined, false])('returns navigable flat document symbols (hierarchical=%s, #691)', async hierarchical => {
     const story = ':: StoryVariables\n$coins = 1\n:: Start\n:: Widgets [widget]\n{widget "card"}Card{/widget}\n';
     const dir = makeTempWorkspace({ 'story.tw': story });
@@ -1016,6 +1041,39 @@ describe('Integration: LSP server over stdio', () => {
       ['Widgets', undefined, uri, 3],
       ['card', 'Widgets', uri, 4],
     ]);
+  });
+
+  it.each([false, true])('outlines only effective transient declarations (hierarchical=%s, #699)', async hierarchical => {
+    const story = ':: StoryTransients\n%superseded = 1\n:: StoryTransients\n%scratch = 2\n:: Start\n';
+    const dir = makeTempWorkspace({ 'story.tw': story });
+    const uri = uriFor(dir, 'story.tw');
+    const session = await startLsp(dir, {}, { textDocument: { documentSymbol: { hierarchicalDocumentSymbolSupport: hierarchical } } });
+    await didOpen(session, uri, story);
+    const symbols = () => session.conn.sendRequest<(DocumentSymbol | SymbolInformation)[]>('textDocument/documentSymbol', { textDocument: { uri } });
+    const declarations = async () => (await symbols()).flatMap(symbol => 'location' in symbol
+      ? [{ name: symbol.name, parent: symbol.containerName, range: symbol.location.range }]
+      : (symbol.children ?? []).map(child => ({ name: child.name, parent: symbol.name, range: child.selectionRange })))
+      .filter(symbol => symbol.name.startsWith('%'));
+    expect(await declarations()).toEqual([{
+      name: '%scratch', parent: 'StoryTransients', range: { start: { line: 3, character: 0 }, end: { line: 3, character: 8 } },
+    }]);
+    await didChangeFull(session, uri, 2, ':: StoryTransients [Twine.private]\n%omitted = 3\n:: Start\n');
+    expect(await declarations()).toEqual([]);
+  });
+
+  it.each([undefined, null])('honors legacy rootPath only when rootUri is absent (%s, #698)', async rootUri => {
+    const dir = makeTempWorkspace({ 'story.tw': ':: Hall\n' });
+    mkdirSync(join(dir, 'chapters'));
+    const source = ':: Start\n[[Hall]]\n';
+    writeFileSync(join(dir, 'chapters', 'chapter.tw'), source);
+    const uri = uriFor(dir, 'chapters/chapter.tw');
+    const session = await startLsp({ rootPath: dir, rootUri });
+    await didOpen(session, uri, source);
+    const definition = await session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri }, position: { line: 1, character: 4 },
+    });
+    if (rootUri === undefined) expect(definition).toMatchObject({ uri: uriFor(dir, 'story.tw') });
+    else expect(definition).toBeNull();
   });
 
   it('enables editor features after ingesting a file above the argument limit and deleting it (#255)', async () => {
@@ -1667,6 +1725,38 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.waitForDiagnostics(uri, () => true, mark)).toEqual([]);
     await didOpen(session, uri, ':: Lobby [Twine.private]\n');
     await session.waitForDiagnostics(uri, hasCode('SP004'), mark);
+  });
+
+  it.each([false, true])('reports a runtime-special entry selected with compiler config=%s (#695)', async configured => {
+    const config = { sources: ['story.tw'], startPassage: 'StoryInit' };
+    const data = JSON.stringify({ ifid: '7E95B777-0E72-4603-AA57-049388D05756', format: 'Spindle', start: configured ? 'Start' : 'StoryInit' });
+    const source = `:: StoryTitle\nSpecial Start\n:: StoryData\n${data}\n:: StoryVariables\n:: StoryInit\n:: Start\nHello\n`;
+    const dir = makeTempWorkspace({
+      'story.tw': source,
+      ...(configured ? { 'twee-ts.config.json': JSON.stringify(config) } : {}),
+    });
+    const uri = uriFor(dir, 'story.tw');
+    const compiled = await compile({
+      sources: [{ filename: uri, content: source }], startPassage: configured ? config.startPassage : undefined,
+      formatId: 'pkg', formatPaths: [fileURLToPath(new URL('../../node_modules/@rohal12/spindle/dist/', import.meta.url))],
+      noRemote: true, useTweegoPath: false,
+    });
+    expect(compiled.diagnostics.filter(d => d.level === 'error')).toEqual([]);
+    const message = 'Special passage "StoryInit" cannot be the story start.';
+    await expect(openPlaySession({ html: compiled.output, trusted: true })).rejects.toThrow(message);
+    const session = await startLsp(dir);
+    const diagnostics = await session.waitForDiagnostics(uri, hasCode('SP004'));
+    expect(diagnostics).toEqual([expect.objectContaining({ code: 'SP004', message })]);
+    const doc = TextDocument.create(uri, 'twee', 1, source);
+    expect(doc.getText(diagnostics[0].range)).toBe(configured ? 'StoryInit' : 'StoryData');
+
+    const check = () => captureStdout(() => runCheck(['--format', 'json', join(dir, 'story.tw')]));
+    const failed = await check();
+    expect(failed.exitCode).toBe(1);
+    expect(failed.output).toContain('SP004');
+    if (configured) writeFileSync(join(dir, 'twee-ts.config.json'), JSON.stringify({ ...config, startPassage: 'Start' }));
+    else writeFileSync(join(dir, 'story.tw'), source.replace('"start":"StoryInit"', '"start":"Start"'));
+    expect((await check()).exitCode).toBe(0);
   });
 
   it('isolates rename, diagnostics and formatting between rootless untitled drafts (#617)', async () => {
@@ -3827,6 +3917,34 @@ describe('Integration: LSP server over stdio', () => {
     await watchedFileChanged(session, pathToFileURL(alias).href, 2);
     await expect.poll(names).toEqual(['New', 'Start']);
     expect(await definition()).toBeNull();
+  });
+
+  it('refreshes compiler order when a deduplicated alias is retargeted (#696)', async () => {
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["."]}',
+      '00-start.tw': ':: Start\n[[Room]]\n',
+      '01-original.tw': ':: Original\n',
+      '03-later.tw': ':: Room\nMiddle\n',
+      '04-target.tw': ':: Room\nLast\n',
+    });
+    const alias = join(dir, '02-alias.tw');
+    symlinkSync('01-original.tw', alias);
+    const session = await startLsp(dir);
+    const definition = () => session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri: uriFor(dir, '00-start.tw') }, position: { line: 1, character: 4 },
+    });
+    const winner = async () => {
+      const { story } = await compile({ sources: [dir], outputMode: 'twee3' });
+      return story.passages.find(passage => passage.name === 'Room')?.text.trim();
+    };
+    expect(await winner()).toBe('Last');
+    expect(await definition()).toMatchObject({ uri: uriFor(dir, '04-target.tw') });
+
+    unlinkSync(alias);
+    symlinkSync('04-target.tw', alias);
+    await watchedFileChanged(session, pathToFileURL(alias).href, 2);
+    expect(await winner()).toBe('Middle');
+    await expect.poll(definition).toMatchObject({ uri: uriFor(dir, '03-later.tw') });
   });
 
   it.each([false, true])('restores the latest remaining alias (oldest tab edited=%s) (#576)', async edited => {

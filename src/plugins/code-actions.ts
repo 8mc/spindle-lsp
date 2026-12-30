@@ -30,8 +30,10 @@ export interface CodeAction {
   title: string;
   kind: string;
   diagnosticCodes: string[];
-  /** The request diagnostics addressed by this action, filled by computeCodeActions. */
+  /** The current diagnostics addressed by this action, filled by computeCodeActions. */
   diagnostics?: SpindleDiagnostic[];
+  /** The client diagnostic when its data had to be recovered. */
+  requestedDiagnostic?: SpindleDiagnostic;
   /** URI of a file that must be created (empty) before applying `edits`. */
   createFile?: string;
   /** Recompute and validate this expensive passage edit when selected. */
@@ -47,7 +49,7 @@ export interface CodeActionOptions {
   hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
   /** Rewritten passage characters to validate eagerly per project; selection uses Infinity. */
   passageEditBudget?: number;
-  /** Match the published message when a legacy client drops diagnostic data. */
+  /** Match the published message when a client drops diagnostic data. */
   allowMissingDiagnosticData?: boolean;
 }
 
@@ -189,7 +191,10 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
         break;
       // No quick fix for other diagnostic codes
     }
-    for (let i = firstAction; i < actions.length; i++) actions[i].diagnostics = [diag];
+    for (let i = firstAction; i < actions.length; i++) {
+      actions[i].diagnostics = [diag];
+      if (diag !== requested) actions[i].requestedDiagnostic = requested;
+    }
   }
 
   return actions;
@@ -763,7 +768,7 @@ export const codeActionsPlugin: SpindlePlugin = {
       // Clients without server-applied edits need complete direct edits.
       const actions = compute(uri, diagnostics, {
         passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
-        allowMissingDiagnosticData: !literals && ctx.clientCapabilities?.textDocument?.publishDiagnostics?.dataSupport !== true,
+        allowMissingDiagnosticData: ctx.clientCapabilities?.textDocument?.publishDiagnostics?.dataSupport !== true,
       });
       const currentTargets = new Map([[uri, true]]);
       const canEdit = (uri: string) => {
@@ -777,7 +782,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         if (!literals) return command;
         return {
           title, kind,
-          diagnostics: action.diagnostics!.map(diagnostic => originals.get(diagnostic)!),
+          diagnostics: [originals.get(action.requestedDiagnostic ?? action.diagnostics![0])!],
           ...(action.deferred ? { command } : { edit: codeActionEdit(action, ctx.documentVersion) }),
         };
       });

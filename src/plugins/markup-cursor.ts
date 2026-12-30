@@ -53,6 +53,14 @@ export interface HeadBeingTyped {
   brace: number;
 }
 
+export interface LinkTarget {
+  start: number;
+  end: number;
+  /** The rest of the completed link on either side of the replacement. */
+  prefix: string;
+  suffix: string;
+}
+
 /** The passage that contains `position`, and the offset of `position` in its `content`. */
 export function markupAt(workspace: WorkspaceModel, uri: string, position: Position, languageId?: string): MarkupCursor | undefined {
   const doc = workspace.markup.get(uri);
@@ -208,23 +216,28 @@ export class MarkupCursor {
    * undefined when the cursor is not in a link target. A link still being
    * typed (`[[go|Ta`) is read as the link that closing it would make.
    */
-  linkTarget(): { start: number; end: number } | undefined {
+  linkTarget(): LinkTarget | undefined {
     const { content, at } = this;
     const region = this.regions[0];
     if (region.text) return undefined;
     let link = region.tokens.find(token => token.type === 'link' && token.start < at && at < token.end);
     let offset = 0;
+    let source = content;
     if (!link) {
       const unclosed = region.errors.filter(error => error.code === 'unclosed-link' && error.offset + 2 <= at).pop();
       if (!unclosed) return undefined;
       offset = unclosed.offset;
       const newline = content.indexOf('\n', at);
-      const line = content.slice(offset, newline === -1 ? region.end : newline);
-      link = tokenizeMarkupTolerant(line + ']]').tokens[0];
+      source = content.slice(offset, newline === -1 ? region.end : newline) + ']]';
+      link = tokenizeMarkupTolerant(source).tokens[0];
     }
     if (link?.type !== 'link') return undefined;
     const start = offset + link.targetStart;
     const end = offset + link.targetEnd;
-    if (start <= at && at <= end) return { start, end };
+    if (start <= at && at <= end) return {
+      start, end,
+      prefix: source.slice(link.start, link.targetStart),
+      suffix: source.slice(link.targetEnd, link.end),
+    };
   }
 }
