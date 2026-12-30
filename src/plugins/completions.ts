@@ -274,7 +274,7 @@ export const completionsPlugin: SpindlePlugin = {
   id: 'completions',
   capabilities: {
     completionProvider: {
-      triggerCharacters: ['{', '$', '_', '@', '%', '[', '.'],
+      triggerCharacters: ['{', '/', '$', '_', '@', '%', '[', '.'],
     },
   },
   initialize(ctx: PluginContext) {

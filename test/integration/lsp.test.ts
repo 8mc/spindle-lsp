@@ -14,6 +14,7 @@ import {
   StreamMessageWriter,
   ResponseError,
   ErrorCodes,
+  CompletionTriggerKind,
   WatchKind,
   type MessageConnection,
   type Diagnostic as LspDiagnostic,
@@ -912,6 +913,20 @@ describe('Integration: LSP server over stdio', () => {
     expect(session.log()).toContain('workspace initialized');
   });
 
+  it('advertises and handles the slash trigger for macro closers (#709)', async () => {
+    const source = ':: StoryVariables\n:: Start\n{if true}\n{/';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': source });
+    const session = await startLsp(dir);
+    expect(session.capabilities.completionProvider?.triggerCharacters).toContain('/');
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, source);
+    const items = await session.conn.sendRequest<CompletionItem[]>('textDocument/completion', {
+      textDocument: { uri }, position: { line: 3, character: 2 },
+      context: { triggerKind: CompletionTriggerKind.TriggerCharacter, triggerCharacter: '/' },
+    });
+    expect(items.map(item => item.label)).toContain('{/if}');
+  });
+
   it('publishes diagnostics within the response bound for a 12 KB unmatched link target (#320)', async () => {
     const source = ':: StoryVariables\n:: Start\n[[go->' + '{$x'.repeat(4000) + ']]';
     const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': source });
@@ -1274,6 +1289,49 @@ describe('Integration: LSP server over stdio', () => {
     expect(changes).toBeDefined();
     expect(TextDocument.applyEdits(TextDocument.create(chapterUri, 'twee', 1, moved), changes!))
       .toBe(':: Other\nBefore\n:: Garden\nHello\n');
+  });
+
+  it.each(['[[Hall]]\n', ':: Garden\n'])('rejects rename when a closed source gains %j (#706)', async addition => {
+    const story = ':: Start\n[[Hall]]\n:: Hall\n';
+    const other = ':: Other\nHello\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story, 'other.tw': other });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const otherUri = uriFor(dir, 'other.tw');
+    await didOpen(session, uri, story);
+    const rename = () => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 1, character: 3 }, newName: 'Garden',
+    });
+    expect(Object.keys((await rename()).changes!)).toEqual([uri]);
+    writeFileSync(join(dir, 'other.tw'), other + addition);
+    await expect(rename()).rejects.toThrow(`Cannot rename: ${otherUri} changed or could not be read.`);
+  });
+
+  it('withholds a declaration quick fix until the moved passage is indexed (#707)', async () => {
+    const story = ':: Start\n{$missing}\n';
+    const defaults = ':: StoryVariables\n$other = 0\n:: Unrelated\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story, 'defaults.tw': defaults });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    const defaultsUri = uriFor(dir, 'defaults.tw');
+    await didOpen(session, uri, story);
+    const [diagnostic] = await session.waitForDiagnostics(uri, hasCode('SP200'));
+    const declaration = async () => {
+      const actions = await session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+      });
+      return actions.find(action => action.title === "Declare '$missing' in StoryVariables")?.edit?.changes?.[defaultsUri];
+    };
+    expect(await declaration()).toBeDefined();
+    const moved = ':: New Intro\nBefore\n' + defaults;
+    writeFileSync(join(dir, 'defaults.tw'), moved);
+    expect(await declaration()).toBeUndefined();
+
+    await didOpen(session, defaultsUri, moved);
+    const edits = await declaration();
+    expect(edits).toBeDefined();
+    expect(TextDocument.applyEdits(TextDocument.create(defaultsUri, 'twee', 1, moved), edits!))
+      .toBe(moved.replace(':: Unrelated', '$missing = 0\n:: Unrelated'));
   });
 
   it.each([
