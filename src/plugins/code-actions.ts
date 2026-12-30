@@ -731,7 +731,7 @@ export const codeActionsPlugin: SpindlePlugin = {
       if (params.command !== APPLY_CODE_ACTION || !ctx.canApplyEdit) return null;
       const [uri, diagnostic, title] = params.arguments ?? [];
       if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)
-        || !isCurrentTarget(uri)) return null;
+        || !isCurrentTarget(uri) || ctx.isCurrentIndexedSource?.(uri) === false) return null;
       const action = compute(uri, [diagnostic], { passageEditBudget: Infinity }).find(action => action.title === title);
       if (action && canApply(action, isCurrentTarget)) {
         await ctx.connection.workspace.applyEdit(codeActionEdit(action, ctx.documentVersion));

@@ -217,9 +217,11 @@ describe('receiver parameter type', () => {
     }
   });
 
-  it('rejects quoted temporaries, locals and transients', () => {
-    const r = params.validate(lexArguments('"_tmp"'));
-    expect(r.errors[0].message).toContain('story variable');
+  it.each(['_tmp', '@local', '%transient'])('rejects %s as a receiver with or without quotes (#712)', raw => {
+    for (const value of [raw, JSON.stringify(raw)]) {
+      const r = params.validate(lexArguments(value));
+      expect(r.errors[0].message).toContain('story variable');
+    }
   });
 });
 

@@ -2,9 +2,11 @@ import {
   createConnection,
   ProposedFeatures,
   DidChangeWatchedFilesNotification,
+  ErrorCodes,
   FileChangeType,
   WatchKind,
   MessageType,
+  ResponseError,
   ShowMessageNotification,
 } from 'vscode-languageserver/node';
 import type { Connection, Diagnostic, DidChangeTextDocumentParams, DidChangeWatchedFilesParams, DidCloseTextDocumentParams,
@@ -12,6 +14,7 @@ import type { Connection, Diagnostic, DidChangeTextDocumentParams, DidChangeWatc
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { escape } from 'glob';
 import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
@@ -545,6 +548,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     if (!canRunRequest(method, uri)) return false;
     if (method === 'onWorkspaceSymbol' || (uri !== undefined && model.isDraft(uri))) return true;
     await model.refreshMediaDestinations();
+    if (method === 'onRenameRequest' && canRunRequest(method, uri)) await confirmRenameProject();
     return canRunRequest(method, uri);
   }, resolveRequestUri, (method, requestedUri, position) => {
     if (!FORMAT_REQUESTS.has(method) && !RENAME_REQUESTS.has(method)) return;
@@ -559,7 +563,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         const editorIsCurrent = captureEditor(uri);
         return () => scanRevision === revision && canRunRequest(method, uri)
           && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method, position) === uri
-          && editorIsCurrent();
+          && editorIsCurrent() && (!FORMAT_REQUESTS.has(method) || isCurrentFormatContext(uri));
       },
     };
   }, registerRequest);
@@ -980,6 +984,50 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return compilerPaths?.has(path) ? 'compiler' : 'utf8';
   }
 
+  async function confirmRenameProject(): Promise<void> {
+    const root = realProjectRoot;
+    if (!root) return;
+    const indexed = compilerProject;
+    const revision = scanRevision;
+    const changed = (detail: string) => new ResponseError(ErrorCodes.InvalidParams,
+      `Cannot rename: ${detail} Reopen the project or wait for its files to be indexed.`);
+    let current: CompilerProject | undefined;
+    let paths: string[];
+    try {
+      if (findProjectRoot(realWorkspaceRoot ?? root) !== root) throw changed('The project root changed.');
+      current = await readCompilerProject(root);
+      paths = await findProjectSources(root, current?.sources);
+    } catch (error) {
+      if (error instanceof ResponseError) throw error;
+      throw changed('The current story sources could not be checked.');
+    }
+    if (scanRevision !== revision || !isDeepStrictEqual(current, indexed)
+      || !isDeepStrictEqual([...current?.sourcePaths?.keys() ?? []], [...indexed?.sourcePaths?.keys() ?? []])) {
+      throw changed('The compiler project or its inputs changed.');
+    }
+    const added = paths.find(path => {
+      if (!canDiscoverWorkspaceFile(path)) return false;
+      const uri = fsPathToUri(path);
+      return !workspace.documents.has(editorUris.get(uri) ?? uri);
+    });
+    if (added) throw changed(`${added} has not been indexed.`);
+  }
+
+  function isCurrentFormatContext(uri: string): boolean {
+    if (workspace.isDraft(uri)) return isCurrentIndexedSource(uri);
+    const sources = workspace.documents.getUris().filter(source => workspace.includesStoryData(source) && !workspace.isMacroSource(source));
+    return sources.every(isCurrentIndexedSource) && [...unreadableStories.keys()].every(source => {
+      // Malformed non-metadata sources can be skipped by the format scan.
+      // A save may have turned one into a source of StoryData.
+      const path = uriToFsPath(source);
+      try {
+        return readStoryFormatSource(path) === undefined;
+      } catch {
+        return false;
+      }
+    });
+  }
+
   function isCurrentIndexedSource(uri: string): boolean {
     const indexedText = workspace.documents.getText(uri);
     const editor = editorDocument(uri);
@@ -993,6 +1041,10 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     }
   }
 
+  function readStoryFormatSource(path: string): string | undefined {
+    return readFormatContextSource(path, usesTwee2(compilerProject?.sourcePaths?.get(path) ?? path, compilerProject), diskSourceEncoding(path));
+  }
+
   function readDiskSource(uri: string, fsPath: string): string | undefined {
     const previous = unreadableStories.get(uri);
     unreadableStories.delete(uri);
@@ -1002,7 +1054,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       if (!story) {
         return routing?.liveDocument(uri)?.getText() ?? readRegularFile(fsPath, undefined, encoding);
       }
-      const text = readFormatContextSource(fsPath, usesTwee2(compilerProject?.sourcePaths?.get(fsPath) ?? fsPath, compilerProject), encoding);
+      const text = readStoryFormatSource(fsPath);
       // A skipped source can still contain references the compiler will load.
       if (text === undefined) unreadableStories.set(uri, 'references');
       return text;
@@ -1075,7 +1127,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     if (!usesStorySource(identity)) return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) ?? false;
     const uri = editorUris.get(identity) ?? identity;
     return !!scanError || !workspace.isSpindleDocument(uri) || workspace.isLegacyFormatSource(uri)
-      || !formattingRolesAgree(text, aliases, workspace.tagAliases);
+      || !formattingRolesAgree(text, aliases, workspace.tagAliases) || !isCurrentFormatContext(uri);
   }
 
   function hasVariableDeclarationConflict(identity: string, passage: Passage, name: string): boolean {

@@ -4,9 +4,9 @@ import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import type { ParameterDoc } from '../core/types.js';
 import { splitArgs } from '@rohal12/spindle/tooling';
-import { classifyArgument, type Arg } from '../core/parsing/argument-lexer.js';
+import { classifyArgument, lexArguments, type Arg } from '../core/parsing/argument-lexer.js';
 import { Parameters, type ParameterSlot } from '../core/parsing/parameter-validator.js';
-import { markupAt } from './markup-cursor.js';
+import { markupAt, type EnclosingMacro } from './markup-cursor.js';
 
 // ---------------------------------------------------------------------------
 // Core signature help function (no LSP dependency)
@@ -31,6 +31,7 @@ function slotLabel(slot: ParameterSlot, name: string): string {
 interface DescribedSignature {
   signature: SignatureHelpResult['signatures'][number];
   slots: ParameterSlot[];
+  alternatives: ParameterSlot[][];
 }
 
 /**
@@ -41,17 +42,12 @@ interface DescribedSignature {
  */
 function describeSignatures(
   macroName: string,
-  variants: string[],
+  sequences: ParameterSlot[][],
   documentation: string | undefined,
   parameterDocs: ParameterDoc[] = [],
 ): DescribedSignature[] {
-  let sequences: ParameterSlot[][];
-  try {
-    sequences = new Parameters(variants).describe();
-  } catch {
-    return [];
-  }
-  const build = (slots: ParameterSlot[], withTypes: boolean): DescribedSignature => {
+  const build = (alternatives: ParameterSlot[][], withTypes: boolean): DescribedSignature => {
+    const [slots] = alternatives;
     const parameters = slots.map((slot, index) => {
       const doc = parameterDocs[index];
       const name = doc?.name ?? slot.label;
@@ -62,17 +58,22 @@ function describeSignatures(
       };
     });
     const label = `{${[macroName, ...parameters.map(p => p.label)].join(' ')}}`;
-    return { signature: { label, documentation, parameters }, slots };
+    return { signature: { label, documentation, parameters }, slots, alternatives };
   };
   const typeKey = (slots: ParameterSlot[]) => slots.map(slot => `${slotLabel(slot, slot.label)}`).join(' ');
   // Alternatives that differ only in slot types share their positional names;
   // they are told apart by showing the types, and identical ones are dropped
-  const unique = new Map<string, ParameterSlot[]>();
-  for (const slots of sequences) if (!unique.has(typeKey(slots))) unique.set(typeKey(slots), slots);
-  const plain = [...unique.values()].map(slots => build(slots, false));
+  const unique = new Map<string, ParameterSlot[][]>();
+  for (const slots of sequences) {
+    const key = typeKey(slots);
+    const group = unique.get(key) ?? [];
+    if (!group.length) unique.set(key, group);
+    group.push(slots);
+  }
+  const plain = [...unique.values()].map(group => build(group, false));
   const labelCounts = new Map<string, number>();
   for (const d of plain) labelCounts.set(d.signature.label, (labelCounts.get(d.signature.label) ?? 0) + 1);
-  return plain.map(d => (labelCounts.get(d.signature.label)! > 1 ? build(d.slots, true) : d));
+  return plain.map(d => (labelCounts.get(d.signature.label)! > 1 ? build(d.alternatives, true) : d));
 }
 
 /**
@@ -114,6 +115,42 @@ function pickSignature(described: DescribedSignature[], completed: Arg[], active
   return 0;
 }
 
+function configuredSignatureHelp(
+  { name, rawArgs, argsBefore }: EnclosingMacro, schema: string[], typing: string[],
+  documentation?: string, docs?: ParameterDoc[],
+): SignatureHelpResult | undefined {
+  try {
+    const validator = new Parameters(schema);
+    const described = describeSignatures(name, validator.describe(), documentation, docs);
+    if (!described.length) return undefined;
+    const signatures = described.map(d => d.signature);
+    const argument = typing.length - 1;
+    const completed = typing.slice(0, argument).map(text => classifyArgument(text));
+    if (described.some(d => d.slots.some(slot => slot.repeat))) {
+      const args = lexArguments(rawArgs);
+      // A sentinel appended to a complete literal can change Spindle's split.
+      // Use the spans of the original arguments when the cursor is among them.
+      const index = rawArgs.startsWith(argsBefore) ? args.findIndex(arg => arg.end >= argsBefore.length) : -1;
+      const active = (index === -1 ? undefined : validator.activeSlot(args, index))
+        ?? validator.activeSlot([...completed, classifyArgument('$next')], argument, true);
+      if (active !== undefined) {
+        for (const [activeSignature, { alternatives }] of described.entries()) {
+          for (const slots of alternatives) {
+            const activeParameter = slots.findIndex(slot => slot.source === active);
+            if (activeParameter >= 0) return { signatures, activeSignature, activeParameter };
+          }
+        }
+      }
+    }
+    const activeSignature = pickSignature(described, completed, argument);
+    const activeParameter = Math.max(0, Math.min(argument, described[activeSignature].slots.length - 1));
+    return { signatures, activeSignature, activeParameter };
+  } catch {
+    // Invalid schemas and calls beyond the validator's work limit have no help.
+    return undefined;
+  }
+}
+
 /**
  * Compute signature help for the macro at the given position.
  *
@@ -145,22 +182,10 @@ export function getSignatureHelp(
   const schema = macroInfo?.parameterDefs?.length && !workspace.macros.hasConfiguredParameters(macroName)
     ? undefined : macroInfo?.parameters;
   if (macroInfo && schema && schema.length > 0) {
-    const described = describeSignatures(
-      macroName,
-      schema,
-      macroInfo.description ?? undefined,
-      macroInfo.parameterDocs,
+    const help = configuredSignatureHelp(
+      enclosing, schema, typing, macroInfo.description ?? undefined, macroInfo.parameterDocs,
     );
-    if (described.length > 0) {
-      const completed = typing.slice(0, argument).map(text => classifyArgument(text));
-      const activeSignature = pickSignature(described, completed, argument);
-      const signatures = described.map(d => d.signature);
-      const { parameters } = signatures[activeSignature];
-      // A repeated position stays active for every further argument
-      const repeats = parameters[parameters.length - 1]?.label.startsWith('...') ?? false;
-      const activeParameter = repeats ? Math.min(argument, parameters.length - 1) : argument;
-      return { signatures, activeSignature, activeParameter };
-    }
+    if (help) return help;
   }
 
   // Explicit project schemas keep precedence. Runtime definitions already

@@ -57,6 +57,7 @@ export interface StateInfo {
 
 interface ParameterType {
   name: string[];
+  raw?: boolean;
   validate(arg: Arg, args: Arg[], index: number, state?: StateInfo): TypeError | TypeWarning | null;
 }
 
@@ -160,8 +161,9 @@ const parameterTypes: ParameterType[] = [
     // Spindle strips the quotes and the `$` sigil from the first argument
     // and reads the rest as a dot path into the story variables.
     name: ['receiver'],
+    raw: true,
     validate(arg) {
-      if (arg.type !== ArgType.String && arg.type !== ArgType.Bareword) {
+      if (arg.type !== ArgType.String && arg.type !== ArgType.Bareword && !isAlwaysArg(arg)) {
         return new TypeError('Argument is not a variable receiver');
       }
       try {
@@ -451,6 +453,8 @@ function parseFormat(formatString: string): Format | null {
 
 /** One argument position of a schema. */
 export interface ParameterSlot {
+  /** Leaf identity used to map a validated argument back to this slot. */
+  source: object;
   /** Type name, or the quoted literal for literal positions. */
   label: string;
   /** The position may be omitted (`|+`). */
@@ -459,8 +463,7 @@ export interface ParameterSlot {
   repeat: boolean;
   /**
    * Whether a typed argument can occupy this position, judged by the same
-   * format-tree crawl the validator uses (variables and expressions always
-   * pass; a type warning is not a rejection).
+   * format-tree crawl the validator uses. A type warning is not a rejection.
    */
   accepts(arg: Arg): boolean;
 }
@@ -481,9 +484,9 @@ function describeFormat(format: Format): ParameterSlot[][] {
     cap(lefts.flatMap((l) => rights.map((r) => [...l, ...r])));
   switch (format.kind) {
     case FormatKind.Type:
-      return [[{ label: format.type.name[0], optional: false, repeat: false, accepts: slotAccepts(format) }]];
+      return [[{ source: format, label: format.type.name[0], optional: false, repeat: false, accepts: slotAccepts(format) }]];
     case FormatKind.Literal:
-      return [[{ label: `'${format.value}'`, optional: false, repeat: false, accepts: slotAccepts(format) }]];
+      return [[{ source: format, label: `'${format.value}'`, optional: false, repeat: false, accepts: slotAccepts(format) }]];
     case FormatKind.AndNext:
       return join(describeFormat(format.left), describeFormat(format.right));
     case FormatKind.MaybeNext: {
@@ -567,6 +570,7 @@ interface CrawlResult {
   status: CrawlStatus;
   rank: number;
   argIndex: number;
+  activeSlot?: Format;
   errors: ArgumentError[];
   warnings: ArgumentWarning[];
 }
@@ -610,6 +614,7 @@ function crawlValidate(
   startIndex: number,
   state?: StateInfo,
   budget = new ValidationBudget(),
+  activeIndex?: number,
 ): CrawlResult {
   const memo = new Map<Format, Map<number, CrawlResult[]>>();
 
@@ -617,7 +622,8 @@ function crawlValidate(
     // Charge before concat allocates: even a single repeated passage parameter
     // can retain quadratically many warning references in its endpoints.
     budget.spend(1 + left.warnings.length + right.warnings.length);
-    return { ...right, rank: left.rank + right.rank, warnings: left.warnings.concat(right.warnings) };
+    return { ...right, rank: left.rank + right.rank, activeSlot: left.activeSlot ?? right.activeSlot,
+      warnings: left.warnings.concat(right.warnings) };
   }
 
   function follow(left: CrawlResult[], right: Format): CrawlResult[] {
@@ -644,6 +650,8 @@ function crawlValidate(
     const unique = new Map<number | 'failure', CrawlResult>();
     for (const result of match(fmt, argIdx)) {
       budget.spend();
+      if (argIdx === activeIndex && !isFail(result.status)
+        && (fmt.kind === FormatKind.Literal || fmt.kind === FormatKind.Type)) result.activeSlot = fmt;
       const key = isFail(result.status) ? 'failure' : result.argIndex;
       const previous = unique.get(key);
       if (!previous || (key === 'failure' && result.rank > previous.rank)) unique.set(key, result);
@@ -737,7 +745,7 @@ function crawlValidate(
           )];
         }
 
-        if (isAlwaysArg(arg)) {
+        if (!typeDef.raw && isAlwaysArg(arg)) {
           return [makeSuccess(argIdx + 1, CORRECT_RANK)];
         }
 
@@ -799,6 +807,18 @@ export class Parameters {
       else sequences.push(...describeFormat(variant.format));
     }
     return sequences;
+  }
+
+  /** Track the active leaf through the same backtracking used for validation. */
+  activeSlot(args: Arg[], index: number, prefix = false): object | undefined {
+    const budget = new ValidationBudget();
+    for (const { format } of this.variants) {
+      if (!format) continue;
+      const result = crawlValidate(format, args, 0, undefined, budget, index);
+      if (result.argIndex === args.length && (prefix || !isFail(result.status)) && result.activeSlot) {
+        return result.activeSlot;
+      }
+    }
   }
 
   /**
