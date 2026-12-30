@@ -49,6 +49,10 @@ export interface PluginContext {
   isCurrentEditTarget?(uri: string): boolean;
   /** Whether the live buffer or disk text still matches the indexed source. */
   isCurrentIndexedSource?(uri: string): boolean;
+  /** Whether the macro configuration used to index references is still current. */
+  isCurrentMacroConfig?(): boolean;
+  /** Whether the story inputs still agree with the index used to check for a name collision. */
+  canCreatePassage?(uri: string): Promise<boolean>;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
   diagnosticsActive?(): boolean;

@@ -1333,6 +1333,59 @@ describe('Integration: LSP server over stdio', () => {
     await expect(rename()).rejects.toThrow(error);
   });
 
+  it('checks macro config before renaming configured passage references (#719)', async () => {
+    const story = ':: Start\n{show "Hall"}\n:: Hall\n';
+    const config = 'spindle.config.json';
+    const dir = makeTempWorkspace({ 'story.tw': story, [config]: '{"macros":{"show":{"parameters":["string"]}}}' });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const rename = async () => {
+      const edit = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+        textDocument: { uri }, position: { line: 2, character: 4 }, newName: 'Garden',
+      });
+      return TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), edit.changes![uri]);
+    };
+    expect(await rename()).toBe(':: Start\n{show "Hall"}\n:: Garden\n');
+    writeFileSync(join(dir, config), '{"macros":{"show":{"parameters":["passage"]}}}');
+    await expect(rename()).rejects.toThrow('The macro configuration changed');
+    await watchedFileChanged(session, uriFor(dir, config), 2);
+    expect(await rename()).toBe(':: Start\n{show "Garden"}\n:: Garden\n');
+  });
+
+  it.each(['literal', 'command'])('checks closed destinations for a %s passage creation quick fix (#720)', async mode => {
+    const story = ':: Start\n[[Lobby]]\n';
+    const other = ':: Other\nHello\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'z.tw': story, 'a.tw': other });
+    const session = await startLsp(dir, {}, mode === 'command' ? { textDocument: {}, workspace: { applyEdit: true } } : {});
+    const uri = uriFor(dir, 'z.tw');
+    await didOpen(session, uri, story);
+    const [diagnostic] = await session.waitForDiagnostics(uri, hasCode('SP300'));
+    const actions = () => session.conn.sendRequest<Array<CodeAction | NonNullable<CodeAction['command']>>>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    const creation = (await actions()).find(action => action.title === "Create passage 'Lobby'");
+    expect(creation).toBeDefined();
+    writeFileSync(join(dir, 'a.tw'), other + ':: Lobby\nAuthored body\n');
+    expect(await actions()).toEqual([]);
+    if (mode === 'literal') {
+      expect(creation).toMatchObject({ edit: { changes: { [uri]: expect.any(Array) } } });
+      return;
+    }
+
+    const edits: WorkspaceEdit[] = [];
+    session.conn.onRequest('workspace/applyEdit', ({ edit }: { edit: WorkspaceEdit }) => {
+      edits.push(edit);
+      return { applied: true };
+    });
+    await session.conn.sendRequest('workspace/executeCommand', creation);
+    expect(edits).toEqual([]);
+
+    writeFileSync(join(dir, 'a.tw'), other);
+    await session.conn.sendRequest('workspace/executeCommand', creation);
+    expect(edits[0]?.changes?.[uri]).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Lobby') })]);
+  });
+
   it('validates the closed source of a saved quick fix before applying it (#716)', async () => {
     const story = ':: StoryVariables\n:: Start\n{prnit "hello"}\n';
     const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story });
@@ -3287,6 +3340,24 @@ describe('Integration: LSP server over stdio', () => {
     })).toEqual([]);
   });
 
+  it('gates legacy draft navigation through a modern alias (#722)', async () => {
+    const draft = ':: StoryData [metadata] <45,60>\n{"format":"SugarCube"}\n:: Start\n[[Hall]]\n:: Hall [chapter] <45,60>\nHello.\n';
+    const dir = makeTempWorkspace({
+      'twee-ts.config.json': '{"sources":["story.tw"]}', 'story.tw': ':: Start\n', 'draft.tw2': draft,
+    });
+    symlinkSync('draft.tw2', join(dir, 'draft.twee'));
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'draft.twee');
+    await didOpen(session, uri, draft);
+    const definition = () => session.conn.sendRequest('textDocument/definition', {
+      textDocument: { uri }, position: { line: 3, character: 4 },
+    });
+    expect(await session.conn.sendRequest('textDocument/documentSymbol', { textDocument: { uri } })).toBeNull();
+    expect(await definition()).toBeNull();
+    await didChangeFull(session, uri, 2, draft.replace('SugarCube', 'Spindle'));
+    expect(await definition()).toMatchObject({ uri });
+  });
+
   it('uses the Twee alias for Prettier overrides in the editor (#533)', async () => {
     const story = ':: JS [script]\nconst x="hello";\n:: Start\n';
     const dir = makeTempWorkspace({
@@ -3549,6 +3620,32 @@ describe('Integration: LSP server over stdio', () => {
     expect(await format()).toBeNull();
     writeFileSync(join(dir, 'metadata.tw'), metadata);
     expect(await format()).toHaveLength(1);
+  });
+
+  it.each(['import', 'new source', 'tag aliases'])('checks changed %s before returning formatting edits (#721)', async input => {
+    const metadata = '<tw-storydata name="Imported" format="Spindle" startnode="1">'
+      + '<tw-passagedata pid="1" name="Library">Hello</tw-passagedata></tw-storydata>';
+    const aliases = '{"sources":["story.tw"],"tagAliases":{"scriptish":"script"}}';
+    const story = input === 'tag aliases' ? ':: Script [scriptish]\nconst x={a:1}\n:: Start\n' : ':: Start\n{if true}\nHello.\n{/if}\n';
+    const config = 'twee-ts.config.json';
+    const dir = makeTempWorkspace({
+      'package.json': '{}', 'story.tw': story,
+      ...(input === 'import' && { [config]: '{"sources":["base.html","story.tw"]}', 'base.html': metadata }),
+      ...(input === 'tag aliases' && { [config]: aliases }),
+    });
+    const session = await startLsp(dir);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const format = (method: string) => session.conn.sendRequest<TextEdit[] | null>(`textDocument/${method}`, {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+      ...(method === 'rangeFormatting' && { range: { start: { line: 0, character: 0 }, end: { line: 4, character: 0 } } }),
+    });
+    const methods = ['formatting', 'rangeFormatting'];
+    for (const method of methods) expect(await format(method)).toHaveLength(1);
+    if (input === 'import') writeFileSync(join(dir, 'base.html'), metadata.replace('Spindle', 'SugarCube'));
+    else if (input === 'tag aliases') writeFileSync(join(dir, config), aliases.replace('"script"', '"Twine.private"'));
+    else writeFileSync(join(dir, 'metadata.tw'), ':: StoryData\n{"format":"SugarCube"}\n');
+    for (const method of methods) expect(await format(method)).toBeNull();
   });
 
   it.each(['formatting', 'rangeFormatting'])('discards %s edits when the buffer changes on the server (#565)', async method => {

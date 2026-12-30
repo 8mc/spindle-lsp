@@ -55,8 +55,8 @@ export function usesTwee2(path: string, project?: CompilerProject): boolean {
   return project?.twee2Compat === true || /\.tw(?:ee)?2$/i.test(path);
 }
 
-/** Compare compiler inputs that can change the scope or meaning of a rename. */
-export function sameRenameCompilerProject(indexed?: CompilerProject, current?: CompilerProject): boolean {
+/** Compare compiler inputs that can change the scope or meaning of a story edit. */
+export function sameCompilerProject(indexed?: CompilerProject, current?: CompilerProject): boolean {
   if (!indexed || !current) return indexed === current;
   const redundant = new Set<string>();
   for (const [path, identity] of indexed.sourceIdentities ?? []) {

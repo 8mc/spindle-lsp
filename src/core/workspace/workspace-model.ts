@@ -351,12 +351,13 @@ export class WorkspaceModel extends EventEmitter {
   }
 
   usesTwee2(uri: string): boolean {
-    if (this.isDraft(uri)) return usesTwee2(uri);
     const disk = this.diskUri(uri);
     const path = disk.startsWith('file:') ? fileURLToPath(disk) : disk;
+    const legacyUri = disk !== uri && uri.startsWith('file:') && usesTwee2(fileURLToPath(uri));
+    if (this.isDraft(uri)) return usesTwee2(path) || legacyUri;
     const selected = this.compilerProject?.sourcePaths?.get(path) ?? this.sourcePaths?.get(uri);
     if (selected !== undefined) return usesTwee2(selected, this.compilerProject);
-    return usesTwee2(path, this.compilerProject) || (disk !== uri && uri.startsWith('file:') && usesTwee2(fileURLToPath(uri)));
+    return usesTwee2(path, this.compilerProject) || legacyUri;
   }
 
   isLegacyFormatSource(uri: string): boolean {

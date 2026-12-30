@@ -15,6 +15,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { escape } from 'glob';
 import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
 import { readFormatContextSource } from '../core/workspace/format-context-source.js';
@@ -32,7 +33,7 @@ import type { StoryFormat } from '../core/workspace/story-format.js';
 import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
 import {
   COMPILER_CONFIG_FILENAME, COMPILER_SCRIPT_GLOB, compilerFormatError, isCompilerScript, readCompilerProject,
-  sameRenameCompilerProject, TWEE_SOURCE_GLOB,
+  sameCompilerProject, TWEE_SOURCE_GLOB,
   usesTwee2, type CompilerProject, type CompilerSources,
 } from '../core/workspace/compiler-project.js';
 import { spindleWorkspaceManifests, unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
@@ -548,7 +549,11 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     if (!canRunRequest(method, uri)) return false;
     if (method === 'onWorkspaceSymbol' || (uri !== undefined && model.isDraft(uri))) return true;
     await model.refreshMediaDestinations();
-    if (method === 'onRenameRequest' && canRunRequest(method, uri)) await confirmRenameProject();
+    if (method === 'onRenameRequest' && canRunRequest(method, uri)) {
+      const detail = await changedStoryProject();
+      if (detail) throw new ResponseError(ErrorCodes.InvalidParams,
+        `Cannot rename: ${detail} Reopen the project or wait for its files to be indexed.`);
+    }
     return canRunRequest(method, uri);
   }, resolveRequestUri, (method, requestedUri, position) => {
     if (!FORMAT_REQUESTS.has(method) && !RENAME_REQUESTS.has(method)) return;
@@ -561,9 +566,11 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         const revision = scanRevision;
         const text = model.documents.getText(uri);
         const editorIsCurrent = captureEditor(uri);
-        return () => scanRevision === revision && canRunRequest(method, uri)
+        const isCurrent = () => scanRevision === revision && canRunRequest(method, uri)
           && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method, position) === uri
-          && editorIsCurrent() && (!FORMAT_REQUESTS.has(method) || isCurrentFormatContext(uri));
+          && editorIsCurrent();
+        if (!FORMAT_REQUESTS.has(method)) return isCurrent;
+        return async () => isCurrent() && await isCurrentFormatContext(uri) && isCurrent();
       },
     };
   }, registerRequest);
@@ -583,6 +590,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       isCurrentEditTarget: uri => !isSecondarySource(uri)
         && sourceIdentity(uri) === (editorIdentity(uri) ?? canonicalSourceUri(uri)),
       isCurrentIndexedSource,
+      isCurrentMacroConfig,
+      canCreatePassage,
       publishDiagnostics: routing?.publishDiagnostics,
       diagnosticsActive: routing?.diagnosticsActive,
       isSharedPassageSource: (uri, options) => isSecondarySource(uri) || !!routing?.isSharedPassageSource?.(uri, options),
@@ -984,37 +993,46 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return compilerPaths?.has(path) ? 'compiler' : 'utf8';
   }
 
-  async function confirmRenameProject(): Promise<void> {
+  async function changedStoryProject(storiesOnly = false): Promise<string | undefined> {
     const root = realProjectRoot;
     if (!root) return;
     const indexed = compilerProject;
     const revision = scanRevision;
-    const changed = (detail: string) => new ResponseError(ErrorCodes.InvalidParams,
-      `Cannot rename: ${detail} Reopen the project or wait for its files to be indexed.`);
-    let paths: string[];
     try {
-      if (findProjectRoot(realWorkspaceRoot ?? root) !== root) throw changed('The project root changed.');
+      if (findProjectRoot(realWorkspaceRoot ?? root) !== root) return 'The project root changed.';
       const current = await readCompilerProject(root);
-      paths = await findProjectSources(root, current?.sources);
-      if (scanRevision !== revision || !sameRenameCompilerProject(indexed, current)) {
-        throw changed('The compiler project or its inputs changed.');
+      const paths = await findProjectSources(root, current?.sources);
+      if (scanRevision !== revision || !sameCompilerProject(indexed, current)) {
+        return 'The compiler project or its inputs changed.';
       }
-    } catch (error) {
-      if (error instanceof ResponseError) throw error;
-      throw changed('The current story sources could not be checked.');
+      const added = paths.find(path => {
+        if ((storiesOnly && !isStorySource(path)) || !canDiscoverWorkspaceFile(path)) return false;
+        const uri = fsPathToUri(path);
+        return !workspace.documents.has(editorUris.get(uri) ?? uri) && (!storiesOnly || !unreadableStories.has(uri));
+      });
+      if (added) return `${added} has not been indexed.`;
+    } catch {
+      return 'The current story sources could not be checked.';
     }
-    const added = paths.find(path => {
-      if (!canDiscoverWorkspaceFile(path)) return false;
-      const uri = fsPathToUri(path);
-      return !workspace.documents.has(editorUris.get(uri) ?? uri);
-    });
-    if (added) throw changed(`${added} has not been indexed.`);
   }
 
-  function isCurrentFormatContext(uri: string): boolean {
+  function storySourcesAreCurrent(): boolean {
+    return workspace.documents.getUris().every(source => !workspace.includesStoryData(source)
+      || workspace.isMacroSource(source) || (belongsToModel(uriToFsPath(source)) && isCurrentIndexedSource(source)));
+  }
+
+  async function canCreatePassage(uri: string): Promise<boolean> {
     if (workspace.isDraft(uri)) return isCurrentIndexedSource(uri);
-    const sources = workspace.documents.getUris().filter(source => workspace.includesStoryData(source) && !workspace.isMacroSource(source));
-    return sources.every(isCurrentIndexedSource) && [...unreadableStories.keys()].every(source => {
+    const generation = workspace.markup.generation;
+    const editorIsCurrent = captureEditor(uri);
+    return !await changedStoryProject(true) && canRunRequest('onCodeAction', uri)
+      && generation === workspace.markup.generation && editorIsCurrent()
+      && unreadableStories.size === 0 && storySourcesAreCurrent();
+  }
+
+  async function isCurrentFormatContext(uri: string): Promise<boolean> {
+    if (workspace.isDraft(uri)) return isCurrentIndexedSource(uri);
+    return !await changedStoryProject(true) && storySourcesAreCurrent() && [...unreadableStories.keys()].every(source => {
       // Malformed non-metadata sources can be skipped by the format scan.
       // A save may have turned one into a source of StoryData.
       const path = uriToFsPath(source);
@@ -1166,12 +1184,23 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     }
   }
 
+  function isCurrentMacroConfig(): boolean {
+    if (!realWorkspaceRoot) return true;
+    try {
+      const current = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
+      return isDeepStrictEqual(projectConfig.macros, current.macros);
+    } catch {
+      return false;
+    }
+  }
+
   /** Re-read the project config and replace the user macro overrides. */
   function reloadProjectConfig(): boolean {
     if (!realWorkspaceRoot) return false;
     try {
-      const projectConfig = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
-      workspace.macros.loadConfig(projectConfig.macros);
+      const current = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
+      workspace.macros.loadConfig(current.macros);
+      projectConfig = current;
       showSchemaErrors(workspace.macros.configuredSchemaErrors());
       console.error('[spindle-lsp] reloaded config macros:', Object.keys(projectConfig.macros).length);
     } catch (err) {
