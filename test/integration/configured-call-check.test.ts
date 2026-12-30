@@ -69,6 +69,19 @@ it('checks explicit constraints alongside discoverable runtime parameters (#708)
   }
 });
 
+it('keeps one missing-passage diagnostic per configured argument (#708)', async () => {
+  const dir = project({ custom: { parameters: ['passage &+ passage'] } });
+  writeFileSync(join(dir, 'story.tw'), ':: StoryVariables\n:: Macros [script]\n'
+    + 'Story.defineMacro({name:"custom",parameters:[{name:"first",type:"string",holds:"passage",required:true},'
+    + '{name:"second",type:"string",required:true}],render(){return "";}});\n'
+    + ':: Start\n{custom "MissingFirst" "MissingSecond"}\n');
+
+  expect((await checkProject('story.tw', undefined, dir)).results).toMatchObject([
+    { code: 'SP110', message: '{custom}: Nonexistent passage: "MissingSecond"' },
+    { code: 'SP300', message: expect.stringContaining('No passage named "MissingFirst"') },
+  ]);
+});
+
 it('accepts parent-owned clauses with configured same-named macros in CLI and MCP (#270)', async () => {
   const dir = project({ option: { parameters: ['number'] }, else: { parameters: ['number'] } });
   const file = join(dir, 'story.tw');

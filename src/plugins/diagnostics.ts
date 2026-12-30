@@ -1099,12 +1099,19 @@ const SPINDLE_MACROS: ReadonlySet<string> = new Set([
 
 /**
  * Explicit project schemas can constrain values that Spindle accepts. When
- * Spindle already reported an argument error for the call, use that report.
+ * Spindle already reported an argument error or a missing destination,
+ * preserve that diagnostic and its argument range.
  */
 function argumentDiagnostics(passage: PassageMarkup, workspace: WorkspaceModel, { markup, getPassageNames }: StoryReport): CodedDiagnostic[] {
   const diagnostics: CodedDiagnostic[] = [];
-  const runtimeErrors = new Set(markup.get(passage)?.filter(diagnostic => diagnostic.code === 'argument-error')
-    .map(diagnostic => diagnostic.start));
+  const runtimeErrors = new Set<number>();
+  const runtimeDestinations = new Set<number>();
+  for (const diagnostic of markup.get(passage) ?? []) {
+    if (diagnostic.code === 'argument-error') runtimeErrors.add(diagnostic.start);
+    if (diagnostic.code === 'unknown-passage' || diagnostic.code === 'special-passage') {
+      runtimeDestinations.add(diagnostic.start);
+    }
+  }
 
   for (const token of passage.invocations) {
     const info = workspace.getEffectiveMacro(token.name);
@@ -1132,8 +1139,13 @@ function argumentDiagnostics(passage: PassageMarkup, workspace: WorkspaceModel, 
         const code = error.message.startsWith('Too many arguments') ? DiagnosticCode.TooManyArguments : DiagnosticCode.ParameterTypeError;
         diagnostics.push(makeDiag(range, code, `{${token.name}}: ${error.message}`));
       }
-      for (const warning of result.warnings) {
-        diagnostics.push(makeDiag(range, DiagnosticCode.ParameterWarning, `{${token.name}}: ${warning.message}`));
+      if (result.warnings.length) {
+        const view = runtimeDestinations.size ? sourceView(passage, token.argsStart, token.argsEnd) : undefined;
+        const argsStart = view ? viewIndex(view, token.argsStart) : 0;
+        for (const warning of result.warnings) {
+          if (view && runtimeDestinations.has(pieceOffset(view, argsStart + args[warning.argIndex].start))) continue;
+          diagnostics.push(makeDiag(range, DiagnosticCode.ParameterWarning, `{${token.name}}: ${warning.message}`));
+        }
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
