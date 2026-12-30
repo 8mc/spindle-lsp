@@ -657,6 +657,10 @@ export const renamePlugin: SpindlePlugin = {
         const { symbol, edits, checkMedia } = planRename(uri, position, newName, workspace);
         const edit = workspaceEdit(edits, ctx.documentVersion);
         const finish = () => {
+          if (edits.size && ctx.isCurrentMacroConfig?.() === false) {
+            return new ResponseError(ErrorCodes.InvalidParams,
+              'Cannot rename: The macro configuration changed or could not be read. Wait for it to be indexed.');
+          }
           if ([...edits.keys()].some(uri => ctx.isSharedPassageSource?.(uri))) {
             return new ResponseError(ErrorCodes.InvalidParams, 'Cannot rename: an edited source also belongs to another active story project.');
           }

@@ -66,7 +66,7 @@ type RequestUri = (uri: string, method: string, position?: Position) => string |
 type RequestEnabled = (method: string, uri?: string) => boolean | Promise<boolean>;
 type CaptureRequest = (method: string, requestedUri: string, position?: Position) => {
   isCurrent(): boolean;
-  captureDispatch(uri: string): () => boolean;
+  captureDispatch(uri: string): () => boolean | Promise<boolean>;
 } | undefined;
 
 /**
@@ -108,8 +108,8 @@ function gateRegistrations<T extends object>(
                 };
                 if (snapshot) {
                   const dispatchIsCurrent = snapshot.captureDispatch(uri);
-                  return Promise.resolve(handler(...args)).then(result =>
-                    snapshot.isCurrent() && dispatchIsCurrent() ? result : null);
+                  return Promise.resolve(handler(...args)).then(async result =>
+                    result != null && snapshot.isCurrent() && await dispatchIsCurrent() && snapshot.isCurrent() ? result : null);
                 }
               }
               return handler(...args);

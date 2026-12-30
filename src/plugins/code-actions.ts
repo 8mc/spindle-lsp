@@ -48,6 +48,7 @@ export interface CodeActionOptions {
   isSharedPassageSource?: PluginContext['isSharedPassageSource'];
   hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
   isCurrentIndexedSource?: PluginContext['isCurrentIndexedSource'];
+  allowPassageCreation?: boolean;
   /** Rewritten passage characters to validate eagerly per project; selection uses Infinity. */
   passageEditBudget?: number;
   /** Match the published message when a client drops diagnostic data. */
@@ -98,6 +99,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   let appendPassage: ((body: string) => TextEdit) | undefined;
   let sharedSource: boolean | undefined;
   const createPassage = (name: string) => {
+    if (options.allowPassageCreation === false) return;
     if (sharedSource ??= options.isSharedPassageSource?.(uri, { includePendingProjects: true }) ?? false) return;
     if (!creations.has(name)) {
       if (!appendPassage) {
@@ -715,7 +717,7 @@ export const codeActionsPlugin: SpindlePlugin = {
     const isCurrentTarget = ctx.isCurrentEditTarget ?? (() => true);
     const literals = supportsCodeActionLiterals(ctx.clientCapabilities);
     const compute = (uri: string, diagnostics: SpindleDiagnostic[],
-      options: Pick<CodeActionOptions, 'passageEditBudget' | 'allowMissingDiagnosticData'>) =>
+      options: Pick<CodeActionOptions, 'passageEditBudget' | 'allowMissingDiagnosticData' | 'allowPassageCreation'>) =>
       computeCodeActions(uri, diagnostics, ctx.workspace, {
         workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
         openDocument: ctx.openDocument,
@@ -726,13 +728,18 @@ export const codeActionsPlugin: SpindlePlugin = {
       });
     const canApply = (action: CodeAction, canEdit: (uri: string) => boolean) =>
       (!action.createFile || ctx.canCreateFile) && action.edits.every(edit => canEdit(edit.uri));
+    const checkPassageCreation = (uri: string, diagnostics: SpindleDiagnostic[]) =>
+      diagnostics.some(diag => diag.code === DiagnosticCode.BrokenPassageLink) ? ctx.canCreatePassage?.(uri) : undefined;
 
     ctx.connection.onExecuteCommand(async params => {
       if (params.command !== APPLY_CODE_ACTION || !ctx.canApplyEdit) return null;
       const [uri, diagnostic, title] = params.arguments ?? [];
-      if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)
-        || !isCurrentTarget(uri) || ctx.isCurrentIndexedSource?.(uri) === false) return null;
-      const action = compute(uri, [diagnostic], { passageEditBudget: Infinity }).find(action => action.title === title);
+      if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)) return null;
+      const check = checkPassageCreation(uri, [diagnostic]);
+      const allowCreation = check ? await check : true;
+      if (allowCreation === null || !isCurrentTarget(uri) || ctx.isCurrentIndexedSource?.(uri) === false) return null;
+      const action = compute(uri, [diagnostic], { passageEditBudget: Infinity, allowPassageCreation: allowCreation })
+        .find(action => action.title === title);
       if (action && canApply(action, isCurrentTarget)) {
         await ctx.connection.workspace.applyEdit(codeActionEdit(action, ctx.documentVersion));
       }
@@ -767,27 +774,34 @@ export const codeActionsPlugin: SpindlePlugin = {
           return diagnostic;
         });
 
-      // Clients without server-applied edits need complete direct edits.
-      const actions = compute(uri, diagnostics, {
-        passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
-        allowMissingDiagnosticData: ctx.clientCapabilities?.textDocument?.publishDiagnostics?.dataSupport !== true,
-      });
-      const currentTargets = new Map([[uri, true]]);
-      const canEdit = (uri: string) => {
-        const current = currentTargets.get(uri) ?? isCurrentTarget(uri);
-        currentTargets.set(uri, current);
-        return current;
-      };
-      return actions.filter(action => canApply(action, canEdit)).map(action => {
-        const { title, kind } = action;
-        const command: Command = { title, command: APPLY_CODE_ACTION, arguments: [uri, action.diagnostics![0], title] };
-        if (!literals) return command;
-        return {
-          title, kind,
-          diagnostics: [originals.get(action.requestedDiagnostic ?? action.diagnostics![0])!],
-          ...(action.deferred ? { command } : { edit: codeActionEdit(action, ctx.documentVersion) }),
+      const respond = (allowPassageCreation: boolean | null) => {
+        if (allowPassageCreation === null) return null;
+        if (!isCurrentTarget(uri)) return [];
+        // Clients without server-applied edits need complete direct edits.
+        const actions = compute(uri, diagnostics, {
+          passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
+          allowMissingDiagnosticData: ctx.clientCapabilities?.textDocument?.publishDiagnostics?.dataSupport !== true,
+          allowPassageCreation,
+        });
+        const currentTargets = new Map([[uri, true]]);
+        const canEdit = (uri: string) => {
+          const current = currentTargets.get(uri) ?? isCurrentTarget(uri);
+          currentTargets.set(uri, current);
+          return current;
         };
-      });
+        return actions.filter(action => canApply(action, canEdit)).map(action => {
+          const { title, kind } = action;
+          const command: Command = { title, command: APPLY_CODE_ACTION, arguments: [uri, action.diagnostics![0], title] };
+          if (!literals) return command;
+          return {
+            title, kind,
+            diagnostics: [originals.get(action.requestedDiagnostic ?? action.diagnostics![0])!],
+            ...(action.deferred ? { command } : { edit: codeActionEdit(action, ctx.documentVersion) }),
+          };
+        });
+      };
+      const check = checkPassageCreation(uri, diagnostics);
+      return check ? check.then(respond) : respond(true);
     });
   },
 };
