@@ -940,6 +940,30 @@ it('formats compiler-listed Twee aliases and reports the compiler spelling (#492
   expect(readFileSync(target, 'utf8')).toBe(':: Start\n{unknownMacro}\n');
 });
 
+it('formats an explicit Twee alias without compiler source selection (#703)', async () => {
+  const target = join(directory, 'story.txt');
+  const alias = 'story.twee';
+  const source = '::  Start\nHello\n';
+  writeFileSync(target, source);
+  symlinkSync('story.txt', join(directory, alias));
+
+  const check = cli('format', '--check', alias);
+  expect(check.status, check.stderr).toBe(1);
+  expect(check.stdout).toContain(alias);
+  expect(cli('format', alias).status).toBe(0);
+  expect(readFileSync(target, 'utf8')).toBe(':: Start\nHello\n');
+
+  writeFileSync(target, source);
+  await withMcp(async client => {
+    const args = { path: alias };
+    const result = await client.callTool({ name: 'spindle_format_check', arguments: args });
+    expect(result.isError).toBeFalsy();
+    expect(result.content).toContainEqual({ type: 'text', text: expect.stringContaining(alias) });
+    expect((await client.callTool({ name: 'spindle_format', arguments: args })).isError).toBeFalsy();
+  });
+  expect(readFileSync(target, 'utf8')).toBe(':: Start\nHello\n');
+});
+
 it('matches Prettier overrides against the selected Twee alias (#533)', async () => {
   const target = join(directory, 'story.txt');
   const source = ':: JS [script]\nconst x="hello";\n:: Start\n';

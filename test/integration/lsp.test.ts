@@ -1251,6 +1251,50 @@ describe('Integration: LSP server over stdio', () => {
     expect(await session.conn.sendRequest('textDocument/rename', params)).toEqual(result);
   });
 
+  it.each([false, true])('rejects rename after a closed target changes on disk (versioned edits: %s, #702)', async documentChanges => {
+    const text = ':: Start\n[[Hall]]\n';
+    const chapter = ':: Hall\nHello\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': text, 'chapter.tw': chapter });
+    const session = await startLsp(dir, {}, { workspace: { workspaceEdit: { documentChanges } } });
+    const uri = uriFor(dir, 'story.tw');
+    const chapterUri = uriFor(dir, 'chapter.tw');
+    await didOpen(session, uri, text);
+    const rename = () => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri }, position: { line: 1, character: 3 }, newName: 'Garden',
+    });
+    expect(JSON.stringify(await rename())).toContain(chapterUri);
+    const moved = ':: Other\nBefore\n' + chapter;
+    writeFileSync(join(dir, 'chapter.tw'), moved);
+    await expect(rename()).rejects.toThrow(`Cannot rename: ${chapterUri} changed or could not be read.`);
+
+    await didOpen(session, chapterUri, moved);
+    const edit = await rename();
+    const documentEdit = edit.documentChanges?.find(change => 'textDocument' in change && change.textDocument.uri === chapterUri);
+    const changes = documentEdit && 'edits' in documentEdit ? documentEdit.edits : edit.changes?.[chapterUri];
+    expect(changes).toBeDefined();
+    expect(TextDocument.applyEdits(TextDocument.create(chapterUri, 'twee', 1, moved), changes!))
+      .toBe(':: Other\nBefore\n:: Garden\nHello\n');
+  });
+
+  it.each([
+    [['plaintext'], 'plaintext', 'print (inline macro)'],
+    [['plaintext', 'markdown'], 'plaintext', 'print (inline macro)'],
+    [['markdown', 'plaintext'], 'markdown', '**print** _(inline macro)_'],
+    [undefined, 'markdown', '**print** _(inline macro)_'],
+  ])('renders hover with client formats %j (#704)', async (contentFormat, kind, heading) => {
+    const text = ':: Start\n{print "Hello"}\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': text });
+    const session = await startLsp(dir, {}, { textDocument: { hover: { contentFormat } } });
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, text);
+    expect(await session.conn.sendRequest<Hover>('textDocument/hover', {
+      textDocument: { uri }, position: { line: 1, character: 2 },
+    })).toMatchObject({
+      contents: { kind, value: expect.stringContaining(heading) },
+      range: { start: { line: 1, character: 1 }, end: { line: 1, character: 6 } },
+    });
+  });
+
   it('versions open targets together in a workspace rename (#457)', async () => {
     const declaration = ':: StoryVariables\n$health = 10\n';
     const usage = ':: Start\n{$health}\n';

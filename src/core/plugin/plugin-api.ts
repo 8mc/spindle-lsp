@@ -47,6 +47,8 @@ export interface PluginContext {
   documentLanguageId?(uri: string): string | undefined;
   /** Whether the path still resolves to the source represented in the index. */
   isCurrentEditTarget?(uri: string): boolean;
+  /** Whether the live buffer or disk text still matches the indexed rename target. */
+  isCurrentRenameSource?(uri: string): boolean;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
   diagnosticsActive?(): boolean;

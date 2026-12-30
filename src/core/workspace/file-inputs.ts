@@ -213,7 +213,8 @@ export async function resolveInputTargets(
   const sourceType = (path: string) => isTweeFile(path) ? 'story' : isMacroSource(path) ? 'macro' : undefined;
   for (const [target, path] of entries) {
     const kind = compilerSources?.get(target) ?? (isCompilerHtmlSource(project.compilerProject, target) ? 'html' : undefined);
-    if (tweeOnly && (kind ? kind !== 'story' : !isTweeFile(path) || !isTweeFile(target))) {
+    const type = sourceType(path);
+    if (tweeOnly && (kind ? kind !== 'story' : type !== 'story' || isMacroSource(target) || isCompilerHtml(target))) {
       throw new Error(`Expected a .tw or .twee file: ${path}`);
     }
     const previous = targets.get(target);
@@ -223,7 +224,6 @@ export async function resolveInputTargets(
       continue;
     }
     const previousType = previous && sourceType(previous);
-    const type = sourceType(path);
     const conflict = [target, previous].find(other => {
       const otherType = other && sourceType(other);
       return type && otherType && type !== otherType;
