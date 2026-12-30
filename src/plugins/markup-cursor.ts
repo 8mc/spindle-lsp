@@ -217,7 +217,8 @@ export class MarkupCursor {
    */
   linkArgument(includeDisplay: boolean): LinkArgument | undefined {
     const { content, at } = this;
-    const region = this.regions[0];
+    // A bare link can be both a markup label and a passage argument.
+    const region = includeDisplay ? this.regions.at(-1)! : this.regions[0];
     if (region.text) return undefined;
     let link = region.tokens.find(token => token.type === 'link' && token.start < at && at < token.end);
     let offset = 0;

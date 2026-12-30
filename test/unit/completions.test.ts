@@ -265,7 +265,13 @@ describe('getCompletions in half-typed and non-markup text', () => {
     expect(selected(undefined)).toBe(argument === 'label' ? undefined : completed);
     expect(selected('@label @literal')).toBeUndefined();
     expect(selected('@label @target:passage')).toBe(argument === 'label' ? undefined : completed);
+    expect(selected('@label:markup @target:passage')).toBe(argument === 'label' ? undefined : completed);
     expect(selected('@target:passage @literal')).toBe(argument === 'target' ? undefined : completed);
+  });
+
+  it('keeps variable completion when a bare link is both markup and a passage argument (#700)', () => {
+    const doc = ':: StoryVariables\n$health = 1\n:: Widgets [widget]\n{widget "link" @label:markup @target:passage}{@label}{/widget}\n:: Start\n[[{$he}]]';
+    expect(at(doc, 5, 6)).toContain('$health');
   });
 });
 

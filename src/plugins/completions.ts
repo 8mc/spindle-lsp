@@ -79,7 +79,9 @@ function completeDocument(uri: string, position: Position, workspace: WorkspaceM
   // sigil (such as the underscore in room_hall or my_widget).
   const linkWidget = workspace.widgets.getEffectiveWidget('link') !== undefined;
   const argument = cursor.linkArgument(linkWidget);
-  if (argument) {
+  const inLabel = argument && cursor.regions[0].text;
+  const labelContext = inLabel ? passage.completionAt(at) : undefined;
+  if (argument && !(inLabel && (head || labelContext?.kind === 'code'))) {
     const items = getPassageNameCompletions(workspace, argument, linkWidget, passage.doc.context.macros);
     if (items.length || !linkWidget) return editing(items, argument.start, argument.end);
   }
@@ -88,7 +90,7 @@ function completeDocument(uri: string, position: Position, workspace: WorkspaceM
 
   // The runtime owns which prefixes are executable, including unfinished
   // expressions and decoded code nested in labels and attribute values.
-  const context = passage.completionAt(at);
+  const context = labelContext ?? passage.completionAt(at);
   if (context.kind !== 'code') return [];
   const identifier = context.identifier;
   if (!identifier) return [];
