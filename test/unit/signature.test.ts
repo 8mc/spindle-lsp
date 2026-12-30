@@ -418,6 +418,14 @@ describe('N-sig: active signature follows typed arguments; parameters are named'
     expect(r.activeParameter).toBe(1);
   });
 
+  it('selects the overload that matched before a shared suffix after repetition', () => {
+    const r = helpWith('{pick true false 1 2 false', {
+      pick: { parameters: ['(string | (bool &+ bool)) &+ ...number &+ bool'] },
+    });
+    expect(names(r)).toEqual(['bool', 'bool', '...number', 'bool']);
+    expect(r.activeParameter).toBe(3);
+  });
+
   it('N-sig-name-1: parameters carry descriptive names and documentation, not slot type names', () => {
     const r = helpWith('{textbox $name ');
     const [variable, placeholder] = r.signatures[0].parameters;

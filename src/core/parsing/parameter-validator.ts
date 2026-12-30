@@ -566,11 +566,14 @@ enum CrawlStatus {
   Success,
 }
 
+// Share subtrees across the retained repetition endpoints.
+type SlotMatch = Format | [SlotMatch, SlotMatch];
+
 interface CrawlResult {
   status: CrawlStatus;
   rank: number;
   argIndex: number;
-  activeSlot?: Format;
+  matchedSlots?: SlotMatch;
   errors: ArgumentError[];
   warnings: ArgumentWarning[];
 }
@@ -614,7 +617,7 @@ function crawlValidate(
   startIndex: number,
   state?: StateInfo,
   budget = new ValidationBudget(),
-  activeIndex?: number,
+  trackSlots = false,
 ): CrawlResult {
   const memo = new Map<Format, Map<number, CrawlResult[]>>();
 
@@ -622,8 +625,12 @@ function crawlValidate(
     // Charge before concat allocates: even a single repeated passage parameter
     // can retain quadratically many warning references in its endpoints.
     budget.spend(1 + left.warnings.length + right.warnings.length);
-    return { ...right, rank: left.rank + right.rank, activeSlot: left.activeSlot ?? right.activeSlot,
-      warnings: left.warnings.concat(right.warnings) };
+    const result = { ...right, rank: left.rank + right.rank, warnings: left.warnings.concat(right.warnings) };
+    if (trackSlots) {
+      result.matchedSlots = left.matchedSlots && right.matchedSlots
+        ? [left.matchedSlots, right.matchedSlots] : left.matchedSlots ?? right.matchedSlots;
+    }
+    return result;
   }
 
   function follow(left: CrawlResult[], right: Format): CrawlResult[] {
@@ -650,8 +657,10 @@ function crawlValidate(
     const unique = new Map<number | 'failure', CrawlResult>();
     for (const result of match(fmt, argIdx)) {
       budget.spend();
-      if (argIdx === activeIndex && !isFail(result.status)
-        && (fmt.kind === FormatKind.Literal || fmt.kind === FormatKind.Type)) result.activeSlot = fmt;
+      if (trackSlots && !isFail(result.status)
+        && (fmt.kind === FormatKind.Literal || fmt.kind === FormatKind.Type)) {
+        result.matchedSlots = fmt;
+      }
       const key = isFail(result.status) ? 'failure' : result.argIndex;
       const previous = unique.get(key);
       if (!previous || (key === 'failure' && result.rank > previous.rank)) unique.set(key, result);
@@ -809,15 +818,27 @@ export class Parameters {
     return sequences;
   }
 
-  /** Track the active leaf through the same backtracking used for validation. */
-  activeSlot(args: Arg[], index: number, prefix = false): object | undefined {
+  /** Recover the active leaf and its matching branches from the validator. */
+  matchSlots(args: Arg[], index: number, prefix = false): { active: object; matched: ReadonlySet<object> } | undefined {
     const budget = new ValidationBudget();
     for (const { format } of this.variants) {
       if (!format) continue;
-      const result = crawlValidate(format, args, 0, undefined, budget, index);
-      if (result.argIndex === args.length && (prefix || !isFail(result.status)) && result.activeSlot) {
-        return result.activeSlot;
+      const result = crawlValidate(format, args, 0, undefined, budget, true);
+      if (result.argIndex !== args.length || (!prefix && isFail(result.status)) || !result.matchedSlots) continue;
+      const matched = new Set<Format>();
+      const pending = [result.matchedSlots];
+      let active: Format | undefined;
+      let argument = 0;
+      while (pending.length) {
+        const slot = pending.pop()!;
+        if (Array.isArray(slot)) {
+          pending.push(slot[1], slot[0]);
+        } else {
+          matched.add(slot);
+          if (argument++ === index) active = slot;
+        }
       }
+      if (active) return { active, matched };
     }
   }
 

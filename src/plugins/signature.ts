@@ -131,20 +131,22 @@ function configuredSignatureHelp(
       // A sentinel appended to a complete literal can change Spindle's split.
       // Use the spans of the original arguments when the cursor is among them.
       const index = rawArgs.startsWith(argsBefore) ? args.findIndex(arg => arg.end >= argsBefore.length) : -1;
-      const active = (index === -1 ? undefined : validator.activeSlot(args, index))
-        ?? validator.activeSlot([...completed, classifyArgument('$next')], argument, true);
-      if (active !== undefined) {
-        const matches = described.flatMap((description, activeSignature) => {
-          const activeParameter = description.alternatives
-            .map(slots => slots.findIndex(slot => slot.source === active)).find(index => index >= 0);
-          return activeParameter === undefined ? [] : [{ description, activeSignature, activeParameter }];
+      const match = (index === -1 ? undefined : validator.matchSlots(args, index))
+        ?? validator.matchSlots([...completed, classifyArgument('$next')], argument, true);
+      if (match) {
+        const candidates = described.flatMap(({ alternatives }, activeSignature) => {
+          return alternatives.flatMap(slots => {
+            const activeParameter = slots.findIndex(slot => slot.source === match.active);
+            if (activeParameter < 0) return [];
+            const matched = slots.filter(slot => match.matched.has(slot.source)).length;
+            return [{ activeSignature, activeParameter, matched }];
+          });
         });
-        if (matches.length) {
-          // A shared leaf may be displayed in several alternatives. Retain
-          // the one that best fits the arguments before the cursor.
-          const prefix = index === -1 ? completed : args.slice(0, index);
-          const selected = pickSignature(matches.map(match => match.description), prefix, prefix.length);
-          const { activeSignature, activeParameter } = matches[selected];
+        // A leaf can be shared by alternatives of different lengths. Use
+        // the other leaves the match visited to disambiguate its position.
+        const best = candidates.sort((a, b) => b.matched - a.matched)[0];
+        if (best) {
+          const { activeSignature, activeParameter } = best;
           return { signatures, activeSignature, activeParameter };
         }
       }
