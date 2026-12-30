@@ -737,7 +737,7 @@ export const codeActionsPlugin: SpindlePlugin = {
       if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)) return null;
       const check = checkPassageCreation(uri, [diagnostic]);
       const allowCreation = check ? await check : true;
-      if (!isCurrentTarget(uri) || ctx.isCurrentIndexedSource?.(uri) === false) return null;
+      if (allowCreation === null || !isCurrentTarget(uri) || ctx.isCurrentIndexedSource?.(uri) === false) return null;
       const action = compute(uri, [diagnostic], { passageEditBudget: Infinity, allowPassageCreation: allowCreation })
         .find(action => action.title === title);
       if (action && canApply(action, isCurrentTarget)) {
@@ -774,7 +774,8 @@ export const codeActionsPlugin: SpindlePlugin = {
           return diagnostic;
         });
 
-      const respond = (allowPassageCreation: boolean) => {
+      const respond = (allowPassageCreation: boolean | null) => {
+        if (allowPassageCreation === null) return null;
         if (!isCurrentTarget(uri)) return [];
         // Clients without server-applied edits need complete direct edits.
         const actions = compute(uri, diagnostics, {

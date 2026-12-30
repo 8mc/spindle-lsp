@@ -51,8 +51,8 @@ export interface PluginContext {
   isCurrentIndexedSource?(uri: string): boolean;
   /** Whether the macro configuration used to index references is still current. */
   isCurrentMacroConfig?(): boolean;
-  /** Whether the story inputs still agree with the index used to check for a name collision. */
-  canCreatePassage?(uri: string): Promise<boolean>;
+  /** Whether the story inputs still agree with the name index, or null if the request is stale. */
+  canCreatePassage?(uri: string): Promise<boolean | null>;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
   diagnosticsActive?(): boolean;

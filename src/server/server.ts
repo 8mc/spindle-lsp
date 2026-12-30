@@ -570,7 +570,9 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
           && model.documents.getText(uri) === text && resolveRequestUri(requestedUri, method, position) === uri
           && editorIsCurrent();
         if (!FORMAT_REQUESTS.has(method)) return isCurrent;
-        return async () => isCurrent() && await isCurrentFormatContext(uri) && isCurrent();
+        const generation = model.isDraft(uri) ? undefined : model.markup.generation;
+        const formatIsCurrent = () => isCurrent() && (generation === undefined || model.markup.generation === generation);
+        return async () => formatIsCurrent() && await isCurrentFormatContext(uri) && formatIsCurrent();
       },
     };
   }, registerRequest);
@@ -1021,13 +1023,13 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       || workspace.isMacroSource(source) || (belongsToModel(uriToFsPath(source)) && isCurrentIndexedSource(source)));
   }
 
-  async function canCreatePassage(uri: string): Promise<boolean> {
+  async function canCreatePassage(uri: string): Promise<boolean | null> {
     if (workspace.isDraft(uri)) return isCurrentIndexedSource(uri);
     const generation = workspace.markup.generation;
     const editorIsCurrent = captureEditor(uri);
-    return !await changedStoryProject(true) && canRunRequest('onCodeAction', uri)
-      && generation === workspace.markup.generation && editorIsCurrent()
-      && unreadableStories.size === 0 && storySourcesAreCurrent();
+    const changed = await changedStoryProject(true);
+    if (!canRunRequest('onCodeAction', uri) || generation !== workspace.markup.generation || !editorIsCurrent()) return null;
+    return !changed && unreadableStories.size === 0 && storySourcesAreCurrent();
   }
 
   async function isCurrentFormatContext(uri: string): Promise<boolean> {
@@ -1188,7 +1190,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     if (!realWorkspaceRoot) return true;
     try {
       const current = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
-      return isDeepStrictEqual(projectConfig.macros, current.macros);
+      // Macro names are case-insensitive, so the order of overrides can matter.
+      return isDeepStrictEqual(Object.entries(projectConfig.macros), Object.entries(current.macros));
     } catch {
       return false;
     }

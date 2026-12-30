@@ -1333,10 +1333,15 @@ describe('Integration: LSP server over stdio', () => {
     await expect(rename()).rejects.toThrow(error);
   });
 
-  it('checks macro config before renaming configured passage references (#719)', async () => {
+  it.each(['schema change', 'precedence change'])('checks a macro config %s before renaming passage references (#719)', async change => {
     const story = ':: Start\n{show "Hall"}\n:: Hall\n';
     const config = 'spindle.config.json';
-    const dir = makeTempWorkspace({ 'story.tw': story, [config]: '{"macros":{"show":{"parameters":["string"]}}}' });
+    const stringMacro = { parameters: ['string'] };
+    const passageMacro = { parameters: ['passage'] };
+    const configText = (macros: object) => JSON.stringify({ macros });
+    const initial = change === 'schema change' ? { show: stringMacro } : { SHOW: passageMacro, show: stringMacro };
+    const updated = change === 'schema change' ? { show: passageMacro } : { show: stringMacro, SHOW: passageMacro };
+    const dir = makeTempWorkspace({ 'story.tw': story, [config]: configText(initial) });
     const session = await startLsp(dir);
     const uri = uriFor(dir, 'story.tw');
     await didOpen(session, uri, story);
@@ -1347,7 +1352,7 @@ describe('Integration: LSP server over stdio', () => {
       return TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, story), edit.changes![uri]);
     };
     expect(await rename()).toBe(':: Start\n{show "Hall"}\n:: Garden\n');
-    writeFileSync(join(dir, config), '{"macros":{"show":{"parameters":["passage"]}}}');
+    writeFileSync(join(dir, config), configText(updated));
     await expect(rename()).rejects.toThrow('The macro configuration changed');
     await watchedFileChanged(session, uriFor(dir, config), 2);
     expect(await rename()).toBe(':: Start\n{show "Garden"}\n:: Garden\n');
@@ -1384,6 +1389,51 @@ describe('Integration: LSP server over stdio', () => {
     writeFileSync(join(dir, 'a.tw'), other);
     await session.conn.sendRequest('workspace/executeCommand', creation);
     expect(edits[0]?.changes?.[uri]).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Lobby') })]);
+  });
+
+  it('discards quick fixes when StoryData changes during the passage creation check (#720)', async () => {
+    const story = ':: Start\n[[Hlal]]\n:: Hall\n';
+    const metadata = ':: StoryData\n{"format":"Spindle"}\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': story, 'metadata.tw': metadata });
+    const armed = join(dir, 'scan-armed');
+    const ready = join(dir, 'scan-ready');
+    const release = join(dir, 'scan-release');
+    const preload = join(dir, 'pause.mjs');
+    writeFileSync(preload, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { setTimeout } from 'node:timers/promises';
+      const { readdir, existsSync, writeFileSync } = fs;
+      fs.readdir = async (path, ...args) => {
+        if (path === ${JSON.stringify(dir)} && existsSync(${JSON.stringify(armed)})) {
+          writeFileSync(${JSON.stringify(ready)}, '');
+          while (!existsSync(${JSON.stringify(release)})) await setTimeout(10);
+        }
+        readdir(path, ...args);
+      };
+      syncBuiltinESMExports();
+    `);
+    const session = await startLsp(dir, {}, {}, undefined, ['--import', preload]);
+    const uri = uriFor(dir, 'story.tw');
+    await didOpen(session, uri, story);
+    const diagnostic = (await session.waitForDiagnostics(uri, hasCode('SP300'))).find(item => item.code === 'SP300')!;
+    const actions = () => session.conn.sendRequest<CodeAction[] | null>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    expect(await actions()).toContainEqual(expect.objectContaining({ title: "Change to 'Hall'" }));
+    writeFileSync(armed, '');
+    const pending = actions();
+    try {
+      await expect.poll(() => existsSync(ready), { timeout: 4000 }).toBe(true);
+      const from = session.publishes.length;
+      writeFileSync(join(dir, 'metadata.tw'), metadata.replace('Spindle', 'SugarCube'));
+      await watchedFileChanged(session, uriFor(dir, 'metadata.tw'), 2);
+      await session.waitForDiagnostics(uri, items => items.length === 0, from);
+    } finally {
+      writeFileSync(release, '');
+      await pending;
+    }
+    expect(await pending).toBeNull();
   });
 
   it('validates the closed source of a saved quick fix before applying it (#716)', async () => {
@@ -3648,10 +3698,18 @@ describe('Integration: LSP server over stdio', () => {
     for (const method of methods) expect(await format(method)).toBeNull();
   });
 
-  it.each(['formatting', 'rangeFormatting'])('discards %s edits when the buffer changes on the server (#565)', async method => {
-    const source = '::  Start\nInitial draft\n';
-    const changed = '::  Start\nNewer draft {unknownMacro}\n';
-    const dir = makeTempWorkspace({ 'package.json': '{}', 'story.tw': source, '.prettierrc.json': '{}' });
+  it.each([
+    ['formatting', 'buffer'], ['rangeFormatting', 'buffer'],
+    ['formatting', 'macro roles'], ['rangeFormatting', 'macro roles'],
+  ])('discards %s edits when %s change on the server (#565, #721)', async (method, input) => {
+    const macroChange = input === 'macro roles';
+    const source = macroChange ? '::  Start\n{show}\nHello.\n{/show}\n' : '::  Start\nInitial draft\n';
+    const changed = macroChange ? source : '::  Start\nNewer draft {unknownMacro}\n';
+    const config = 'spindle.config.json';
+    const dir = makeTempWorkspace({
+      'package.json': '{}', 'story.tw': source, '.prettierrc.json': '{}',
+      ...(macroChange && { [config]: '{"macros":{"show":{"container":true}}}' }),
+    });
     const ready = join(dir, 'formatter-ready');
     const release = join(dir, 'formatter-release');
     const preload = join(dir, 'pause.mjs');
@@ -3677,14 +3735,20 @@ describe('Integration: LSP server over stdio', () => {
     const format = () => session.conn.sendRequest<TextEdit[] | null>(`textDocument/${method}`, {
       textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
       ...(method === 'rangeFormatting' && { range: {
-        start: { line: 0, character: 0 }, end: { line: 0, character: 9 },
+        start: { line: 0, character: 0 }, end: { line: macroChange ? 3 : 0, character: 9 },
       } }),
     });
     const pending = format();
     try {
       await expect.poll(() => existsSync(ready), { timeout: 4000 }).toBe(true);
-      await didChangeFull(session, uri, 2, changed);
-      await session.waitForDiagnostics(uri, hasCode('SP100'));
+      if (macroChange) {
+        writeFileSync(join(dir, config), '{"macros":{"show":{"container":false}}}');
+        await watchedFileChanged(session, uriFor(dir, config), 2);
+        await session.waitForDiagnostics(uri, diagnostics => diagnostics.some(item => ['SP101', 'SP104'].includes(String(item.code))));
+      } else {
+        await didChangeFull(session, uri, 2, changed);
+        await session.waitForDiagnostics(uri, hasCode('SP100'));
+      }
     } finally {
       writeFileSync(release, '');
       await pending;
@@ -3692,7 +3756,7 @@ describe('Integration: LSP server over stdio', () => {
     expect(await pending).toBeNull();
     const edits = await format();
     expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 2, changed), edits ?? []))
-      .toBe(':: Start\nNewer draft {unknownMacro}\n');
+      .toBe(changed.replace('::  Start', ':: Start'));
   });
 
   it('refreshes compiler-selected external JavaScript macros without discovering excluded scripts (#480)', async () => {
