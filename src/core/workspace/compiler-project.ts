@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { createRequire as createCompilerRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import type { CompileOptions, FileCacheEntry, Passage, ReadonlyPassage, TweeTsConfig } from '@rohal12/twee-ts';
 import { isRegularFile } from './regular-files.js';
 import { COMPILER_CONFIG_FILENAME, canDiscoverProjectPath, findProjectRoot, isExcludedProjectFile, isWithin } from './project-root.js';
@@ -53,6 +53,30 @@ export function isTweeFile(path: string): boolean {
 
 export function usesTwee2(path: string, project?: CompilerProject): boolean {
   return project?.twee2Compat === true || /\.tw(?:ee)?2$/i.test(path);
+}
+
+/** Compare compiler inputs that can change the scope or meaning of a rename. */
+export function sameRenameCompilerProject(indexed?: CompilerProject, current?: CompilerProject): boolean {
+  if (!indexed || !current) return indexed === current;
+  const redundant = new Set<string>();
+  for (const [path, identity] of indexed.sourceIdentities ?? []) {
+    // A removed alias contributes no references when its physical story file
+    // is still selected through the canonical spelling.
+    if (path !== identity && indexed.sources?.get(identity) === 'story'
+      && current.sourcePaths?.get(identity) === identity && !lstatSync(path, { throwIfNoEntry: false })) {
+      redundant.add(path);
+    }
+  }
+  const snapshot = (project: CompilerProject) => {
+    const { sourcePaths, sourceIdentities, formatErrors, ...settings } = project;
+    return {
+      ...settings,
+      sourceOrder: [...sourcePaths ?? []].map(([identity, path]) => [identity, usesTwee2(path, project)]),
+      aliases: new Map([...sourceIdentities ?? []].filter(([path, identity]) => path !== identity && !redundant.has(path))),
+      formatErrors: new Map([...formatErrors ?? []].filter(([path]) => !redundant.has(path))),
+    };
+  };
+  return isDeepStrictEqual(snapshot(indexed), snapshot(current));
 }
 
 export function isCompilerScript(path: string): boolean {

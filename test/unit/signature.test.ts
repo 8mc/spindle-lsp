@@ -412,6 +412,12 @@ describe('N-sig: active signature follows typed arguments; parameters are named'
     }
   });
 
+  it('retains the matching signature when alternatives share a repeated slot', () => {
+    const r = helpWith('{pick true "a" "b"', { pick: { parameters: ['(string | bool) &+ ...string'] } });
+    expect(names(r)).toEqual(['bool', '...string']);
+    expect(r.activeParameter).toBe(1);
+  });
+
   it('N-sig-name-1: parameters carry descriptive names and documentation, not slot type names', () => {
     const r = helpWith('{textbox $name ');
     const [variable, placeholder] = r.signatures[0].parameters;

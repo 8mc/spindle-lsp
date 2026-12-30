@@ -134,11 +134,18 @@ function configuredSignatureHelp(
       const active = (index === -1 ? undefined : validator.activeSlot(args, index))
         ?? validator.activeSlot([...completed, classifyArgument('$next')], argument, true);
       if (active !== undefined) {
-        for (const [activeSignature, { alternatives }] of described.entries()) {
-          for (const slots of alternatives) {
-            const activeParameter = slots.findIndex(slot => slot.source === active);
-            if (activeParameter >= 0) return { signatures, activeSignature, activeParameter };
-          }
+        const matches = described.flatMap((description, activeSignature) => {
+          const activeParameter = description.alternatives
+            .map(slots => slots.findIndex(slot => slot.source === active)).find(index => index >= 0);
+          return activeParameter === undefined ? [] : [{ description, activeSignature, activeParameter }];
+        });
+        if (matches.length) {
+          // A shared leaf may be displayed in several alternatives. Retain
+          // the one that best fits the arguments before the cursor.
+          const prefix = index === -1 ? completed : args.slice(0, index);
+          const selected = pickSignature(matches.map(match => match.description), prefix, prefix.length);
+          const { activeSignature, activeParameter } = matches[selected];
+          return { signatures, activeSignature, activeParameter };
         }
       }
     }

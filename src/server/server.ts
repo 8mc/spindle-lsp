@@ -14,7 +14,6 @@ import type { Connection, Diagnostic, DidChangeTextDocumentParams, DidChangeWatc
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
-import { isDeepStrictEqual } from 'node:util';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { escape } from 'glob';
 import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
@@ -32,7 +31,8 @@ import type { Passage } from '../core/types.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
 import {
-  COMPILER_CONFIG_FILENAME, COMPILER_SCRIPT_GLOB, compilerFormatError, isCompilerScript, readCompilerProject, TWEE_SOURCE_GLOB,
+  COMPILER_CONFIG_FILENAME, COMPILER_SCRIPT_GLOB, compilerFormatError, isCompilerScript, readCompilerProject,
+  sameRenameCompilerProject, TWEE_SOURCE_GLOB,
   usesTwee2, type CompilerProject, type CompilerSources,
 } from '../core/workspace/compiler-project.js';
 import { spindleWorkspaceManifests, unsupportedVersionMessage, type SpindleTarget } from '../core/workspace/spindle-version.js';
@@ -991,19 +991,17 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     const revision = scanRevision;
     const changed = (detail: string) => new ResponseError(ErrorCodes.InvalidParams,
       `Cannot rename: ${detail} Reopen the project or wait for its files to be indexed.`);
-    let current: CompilerProject | undefined;
     let paths: string[];
     try {
       if (findProjectRoot(realWorkspaceRoot ?? root) !== root) throw changed('The project root changed.');
-      current = await readCompilerProject(root);
+      const current = await readCompilerProject(root);
       paths = await findProjectSources(root, current?.sources);
+      if (scanRevision !== revision || !sameRenameCompilerProject(indexed, current)) {
+        throw changed('The compiler project or its inputs changed.');
+      }
     } catch (error) {
       if (error instanceof ResponseError) throw error;
       throw changed('The current story sources could not be checked.');
-    }
-    if (scanRevision !== revision || !isDeepStrictEqual(current, indexed)
-      || !isDeepStrictEqual([...current?.sourcePaths?.keys() ?? []], [...indexed?.sourcePaths?.keys() ?? []])) {
-      throw changed('The compiler project or its inputs changed.');
     }
     const added = paths.find(path => {
       if (!canDiscoverWorkspaceFile(path)) return false;
