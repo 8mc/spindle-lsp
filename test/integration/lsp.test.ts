@@ -2677,6 +2677,33 @@ describe('Integration: LSP server over stdio', () => {
     expect(await rename()).toEqual(renamed);
   });
 
+  it.each(['discovery', 'compiler selection'])('rejects rename when a peer gains references through %s before indexing (#730)', async mode => {
+    const chapter = ':: Chapter\n';
+    const story = ':: Start\n[[Chapter]]\n';
+    const peerDir = makeTempWorkspace({ 'package.json': '{}', 'chapter.tw': chapter, 'macros.js': '' });
+    const ownerDir = makeTempWorkspace({
+      'twee-ts.config.json': JSON.stringify({ sources: ['story.tw', join(peerDir, 'chapter.tw')] }),
+      'story.tw': story,
+    });
+    const session = await startLsp(null);
+    const peer = uriFor(peerDir, 'chapter.tw');
+    const owner = uriFor(ownerDir, 'story.tw');
+    await didOpen(session, uriFor(peerDir, 'macros.js'), '', 'javascript');
+    await didOpen(session, peer, chapter);
+    await documentSymbolNames(session, peer);
+    await didOpen(session, owner, story);
+    const rename = () => session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', {
+      textDocument: { uri: owner }, position: { line: 1, character: 3 }, newName: 'Renamed',
+    });
+    expect((await rename()).changes?.[peer]).toEqual([expect.objectContaining({ newText: 'Renamed' })]);
+
+    writeFileSync(join(peerDir, 'links.tw'), ':: Links\n[[Chapter]]\n');
+    if (mode === 'compiler selection') {
+      writeFileSync(join(peerDir, 'twee-ts.config.json'), '{"sources":["chapter.tw","links.tw"]}');
+    }
+    await expect(rename()).rejects.toThrow('an edited source also belongs to another active story project');
+  });
+
   it('indexes explicit compiler inputs in secondary roots and guards edits to them (#652)', async () => {
     const story = ':: Start\n[[Chapter]]\n';
     const chapter = ':: Chapter\n';

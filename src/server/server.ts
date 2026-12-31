@@ -1174,7 +1174,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   }
 
   async function hasUnindexedSharedSources(identities: readonly string[]): Promise<boolean> {
-    const paths = identities.filter(identity => !usesStorySource(identity)).map(uriToFsPath).filter(isAbsolute);
+    const paths = identities.filter(identity => !hasSharedStorySource(identity)).map(uriToFsPath).filter(isAbsolute);
     if (!realProjectRoot || !paths.length) return false;
     if (identities.some(hasPendingStorySource)) return true;
     try {
@@ -1182,13 +1182,15 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       const current = await readCompilerProject(root);
       const selected = current?.sourcePaths;
       if (selected) return paths.some(path => selected.has(path));
-      const candidates = paths.filter(path => path !== current?.output && isTweeFile(path) && isWithin(path, root)
-        && findProjectRoot(dirname(path), root) === root);
+      const isLocalStory = (path: string) => path !== current?.output && isTweeFile(path)
+        && findProjectRoot(dirname(path), root) === root;
+      const candidates = paths.filter(path => isWithin(path, root) && isLocalStory(path));
       if (!candidates.length) return false;
-      const sources = new Set(await findProjectSources(root));
-      return candidates.some(path => sources.has(path));
+      const sources = new Set((await findProjectSources(root)).filter(isLocalStory));
+      // An already indexed standalone view becomes a separate story when another input appears.
+      return candidates.some(path => sources.has(path) && (sources.size > 1 || !usesStorySource(fsPathToUri(path))));
     } catch {
-      return false; // This project has no indexed claim to the source and cannot load its compiler inputs.
+      return false; // Indexed shared sources are guarded separately.
     }
   }
 
