@@ -1391,6 +1391,37 @@ describe('Integration: LSP server over stdio', () => {
     expect(edits[0]?.changes?.[uri]).toEqual([expect.objectContaining({ newText: expect.stringContaining(':: Lobby') })]);
   });
 
+  it.each([
+    ['SP202', 'Create StoryVariables passage', '', ':: StoryVariables\n$score = 1\n'],
+    ['SP300', "Change to 'Hall'", ':: StoryVariables\n:: Hall\n', ':: StoryVariables\n:: Hall\n:: Hal\n'],
+    ['SP300', "Change to 'Hall'", ':: StoryVariables\n:: Hall\n', ':: StoryVariables\n:: Attic\n'],
+  ])('rechecks %s quick fix %s when a closed source is saved (#724, #727)', async (code, title, before, after) => {
+    const story = ':: StoryData\n{"format":"Spindle"}\n:: Start\n[[Hal]]\n';
+    const dir = makeTempWorkspace({ 'package.json': '{}', 'z.tw': story, ...(before && { 'a.tw': before }) });
+    const source = join(dir, 'a.tw');
+    for (const commands of [false, true]) {
+      const session = await startLsp(dir, {}, commands ? { textDocument: {}, workspace: { applyEdit: true } } : {});
+      const uri = uriFor(dir, 'z.tw');
+      await didOpen(session, uri, story);
+      const diagnostic = (await session.waitForDiagnostics(uri, hasCode(code))).find(item => item.code === code)!;
+      const actions = () => session.conn.sendRequest<Array<CodeAction | NonNullable<CodeAction['command']>>>('textDocument/codeAction', {
+        textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+      });
+      const offered = (await actions()).find(action => action.title === title);
+      expect(offered).toBeDefined();
+      writeFileSync(source, after);
+      expect((await actions()).map(action => action.title)).not.toContain(title);
+      if (commands) {
+        const applyEdit = vi.fn(() => ({ applied: true }));
+        session.conn.onRequest('workspace/applyEdit', applyEdit);
+        await session.conn.sendRequest('workspace/executeCommand', offered!);
+        expect(applyEdit).not.toHaveBeenCalled();
+      }
+      if (before) writeFileSync(source, before);
+      else unlinkSync(source);
+    }
+  });
+
   it('discards quick fixes when StoryData changes during the passage creation check (#720)', async () => {
     const story = ':: Start\n[[Hlal]]\n:: Hall\n';
     const metadata = ':: StoryData\n{"format":"Spindle"}\n';
@@ -2498,10 +2529,11 @@ describe('Integration: LSP server over stdio', () => {
   it('requires the proposed spelling to resolve in every story sharing the source (#690)', async () => {
     const chapter = ':: Chapter\n' + '[[Hlal]]\n'.repeat(150) + 'x'.repeat(3_000);
     const shared = makeTempWorkspace({ 'chapter.tw': chapter });
-    const config = JSON.stringify({ sources: ['story.tw', join(shared, 'chapter.tw')] });
+    const sources = ['story.tw', join(shared, 'chapter.tw')];
+    const config = JSON.stringify({ sources });
     const story = ':: StoryVariables\n:: Hall\n';
     const primary = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
-    const secondary = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': config });
+    const secondary = makeTempWorkspace({ 'story.tw': story, 'twee-ts.config.json': JSON.stringify({ sources: [...sources, '.'] }) });
     const first = uriFor(primary, 'story.tw');
     const second = uriFor(secondary, 'story.tw');
     const uri = uriFor(shared, 'chapter.tw');
@@ -2518,6 +2550,10 @@ describe('Integration: LSP server over stdio', () => {
     expect(offered.some(action => action.edit)).toBe(true);
     const deferred = offered.findLast(action => action.command)?.command;
     expect(deferred).toBeDefined();
+    const saved = join(secondary, 'locations.tw');
+    writeFileSync(saved, ':: Hlal\n');
+    expect(await actions()).toEqual([]);
+    unlinkSync(saved);
     await didChangeFull(session, second, 2, story.replace('Hall', 'Attic'));
     expect(await actions()).toEqual([]);
     const applyEdit = vi.fn(() => ({ applied: true }));
@@ -2559,6 +2595,53 @@ describe('Integration: LSP server over stdio', () => {
     }
     await didOpen(session, uriFor(second, 'story.tw'), story);
     expect(await edits()).toEqual(agree ? before : [null, null]);
+    if (agree) {
+      const config = join(second, 'twee-ts.config.json');
+      writeFileSync(config, JSON.stringify({ sources }));
+      expect(await edits()).toEqual([null, null]);
+      writeFileSync(config, JSON.stringify({ sources, tagAliases }));
+      expect(await edits()).toEqual(before);
+    }
+  });
+
+  it('withholds edits when an active compiler project starts sharing the source before a watch notification (#725, #727)', async () => {
+    const chapter = ':: Chapter [library]\nconst x={a:1}\n:: Location\n[[Hlal]]\n';
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const sources = ['story.tw', join(shared, 'chapter.tw')];
+    const story = ':: StoryVariables\n:: Hall\n';
+    const first = makeTempWorkspace({
+      'story.tw': story, 'twee-ts.config.json': JSON.stringify({ sources, tagAliases: { library: 'script' } }),
+    });
+    const separate = JSON.stringify({ sources: ['story.tw'] });
+    const otherStory = ':: StoryVariables\n:: Hlal\n';
+    const second = makeTempWorkspace({ 'story.tw': otherStory, 'twee-ts.config.json': separate });
+    const session = await startLsp(null);
+    const firstUri = uriFor(first, 'story.tw');
+    const secondUri = uriFor(second, 'story.tw');
+    const uri = uriFor(shared, 'chapter.tw');
+    await didOpen(session, firstUri, story);
+    await documentSymbolNames(session, firstUri);
+    await didOpen(session, uri, chapter);
+    await didOpen(session, secondUri, otherStory);
+    const diagnostic = (await session.waitForDiagnostics(uri, hasCode('SP300'))).find(item => item.code === 'SP300')!;
+    const actions = () => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    const format = () => session.conn.sendRequest<TextEdit[] | null>('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    const fixes = await actions();
+    expect(fixes.map(action => action.title)).toContain("Change to 'Hall'");
+    const edits = await format();
+    expect(edits).not.toEqual(null);
+    expect(edits).not.toEqual([]);
+
+    const config = join(second, 'twee-ts.config.json');
+    writeFileSync(config, JSON.stringify({ sources }));
+    expect(await Promise.all([actions(), format()])).toEqual([[], null]);
+
+    writeFileSync(config, separate);
+    expect(await Promise.all([actions(), format()])).toEqual([fixes, edits]);
   });
 
   it('indexes explicit compiler inputs in secondary roots and guards edits to them (#652)', async () => {

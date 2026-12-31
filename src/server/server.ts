@@ -197,6 +197,11 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
     if (existing) return existing;
     const handlers = new Map<string, Handler>();
     let diagnosticsSuspended = false;
+    const hasSharedProjectConflict = async (check: (peer: Project) => Promise<boolean>) => {
+      const active = activeProjects();
+      const conflicts = await Promise.all([...active].filter(entry => entry.project !== project).map(entry => check(entry.project)));
+      return conflicts.some(Boolean) || [...activeProjects()].some(entry => !active.has(entry));
+    };
     const project = createProjectSession(connection, params, root, (method, handler, register) => {
       handlers.set(method, handler);
       if (registeredMethods.has(method)) return;
@@ -255,8 +260,11 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
       },
       hasFormattingConflict: (uri, text, aliases) => {
         const identity = sourceIdentity(uri);
-        return [...activeProjects()].some(entry => entry.project !== project
-          && entry.project.hasFormattingConflict(identity, text, aliases));
+        return hasSharedProjectConflict(peer => peer.hasFormattingConflict(identity, text, aliases));
+      },
+      hasStaleSharedDestinations: uri => {
+        const identity = sourceIdentity(uri);
+        return hasSharedProjectConflict(peer => peer.hasStaleSharedDestinations(identity));
       },
       hasVariableDeclarationConflict: (passage, name) => {
         const identity = sourceIdentity(passage.uri);
@@ -437,7 +445,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   registerRequest?: RegisterRequest,
   routing?: Pick<PluginContext, 'publishDiagnostics' | 'diagnosticsActive' | 'isSharedPassageSource' | 'hasVariableDeclarationConflict'> & {
     liveDocument(uri: string): TextDocument | undefined;
-    hasFormattingConflict(uri: string, text: string, aliases: CompilerProject['tagAliases']): boolean;
+    hasFormattingConflict(uri: string, text: string, aliases: CompilerProject['tagAliases']): Promise<boolean>;
+    hasStaleSharedDestinations(uri: string): Promise<boolean>;
   },
 ) {
   const documents = new Map<string, TextDocument>();
@@ -525,10 +534,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   // (diagnostics are emptied in computeDiagnostics).
   const model = workspace;
   const canRunRequest = (method: string, uri?: string) => {
-    if (uri !== undefined && FORMAT_REQUESTS.has(method)) {
-      const text = model.documents.getText(openDocumentUri(uri) ?? uri);
-      if (isSecondarySource(uri) || (text !== undefined && routing?.hasFormattingConflict(uri, text, model.tagAliases))) return false;
-    }
+    if (uri !== undefined && FORMAT_REQUESTS.has(method) && isSecondarySource(uri)) return false;
     if (uri !== undefined && model.isDraft(uri)) return model.isSpindleDocument(uri);
     if (method === 'onWorkspaceSymbol') return model.initialized; // Search checks each story's format.
     if (scanError || !model.initialized) return false;
@@ -572,7 +578,11 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         if (!FORMAT_REQUESTS.has(method)) return isCurrent;
         const generation = model.isDraft(uri) ? undefined : model.markup.generation;
         const formatIsCurrent = () => isCurrent() && (generation === undefined || model.markup.generation === generation);
-        return async () => formatIsCurrent() && await isCurrentFormatContext(uri) && formatIsCurrent();
+        return async () => {
+          if (!formatIsCurrent() || !await isCurrentFormatContext(uri)) return false;
+          if (text !== undefined && await routing?.hasFormattingConflict(uri, text, model.tagAliases)) return false;
+          return formatIsCurrent();
+        };
       },
     };
   }, registerRequest);
@@ -593,7 +603,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         && sourceIdentity(uri) === (editorIdentity(uri) ?? canonicalSourceUri(uri)),
       isCurrentIndexedSource,
       isCurrentMacroConfig,
-      canCreatePassage,
+      checkStorySources,
       publishDiagnostics: routing?.publishDiagnostics,
       diagnosticsActive: routing?.diagnosticsActive,
       isSharedPassageSource: (uri, options) => isSecondarySource(uri) || !!routing?.isSharedPassageSource?.(uri, options),
@@ -1023,13 +1033,18 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       || workspace.isMacroSource(source) || (belongsToModel(uriToFsPath(source)) && isCurrentIndexedSource(source)));
   }
 
-  async function canCreatePassage(uri: string): Promise<boolean | null> {
+  async function storySourcesMatchIndex(): Promise<boolean> {
+    return !await changedStoryProject(true) && unreadableStories.size === 0 && storySourcesAreCurrent();
+  }
+
+  async function checkStorySources(uri: string, checkSharedDestinations: boolean): Promise<boolean | null> {
     if (workspace.isDraft(uri)) return isCurrentIndexedSource(uri);
     const generation = workspace.markup.generation;
     const editorIsCurrent = captureEditor(uri);
-    const changed = await changedStoryProject(true);
+    const current = await storySourcesMatchIndex()
+      && !(checkSharedDestinations && await routing?.hasStaleSharedDestinations(uri));
     if (!canRunRequest('onCodeAction', uri) || generation !== workspace.markup.generation || !editorIsCurrent()) return null;
-    return !changed && unreadableStories.size === 0 && storySourcesAreCurrent();
+    return current;
   }
 
   async function isCurrentFormatContext(uri: string): Promise<boolean> {
@@ -1140,12 +1155,37 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return workspaceRoot !== undefined && workspace.documents.has(uri) && !workspace.isDraft(uri) && !workspace.isMacroSource(uri);
   }
 
-  function hasFormattingConflict(identity: string, text: string, aliases: CompilerProject['tagAliases']): boolean {
+  async function hasUnindexedSharedSource(identity: string): Promise<boolean> {
+    const path = uriToFsPath(identity);
+    if (!realProjectRoot || !isAbsolute(path)) return false;
+    try {
+      const root = findProjectRoot(realWorkspaceRoot ?? realProjectRoot);
+      const current = await readCompilerProject(root);
+      if (current?.sourcePaths) return current.sourcePaths.has(path);
+      return path !== current?.output && isTweeFile(path) && isWithin(path, root)
+        && findProjectRoot(dirname(path), root) === root && (await findProjectSources(root)).includes(path);
+    } catch {
+      return false; // This project has no indexed claim to the source and cannot load its compiler inputs.
+    }
+  }
+
+  async function hasStaleSharedDestinations(identity: string): Promise<boolean> {
     if (hasPendingStorySource(identity)) return true;
-    if (!usesStorySource(identity)) return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) ?? false;
+    if (!usesStorySource(identity)) return hasUnindexedSharedSource(identity);
+    const generation = workspace.markup.generation;
+    return !await storySourcesMatchIndex() || generation !== workspace.markup.generation;
+  }
+
+  async function hasFormattingConflict(identity: string, text: string, aliases: CompilerProject['tagAliases']): Promise<boolean> {
+    if (hasPendingStorySource(identity)) return true;
+    if (!usesStorySource(identity)) {
+      return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) || hasUnindexedSharedSource(identity);
+    }
     const uri = editorUris.get(identity) ?? identity;
+    const generation = workspace.markup.generation;
     return !!scanError || !workspace.isSpindleDocument(uri) || workspace.isLegacyFormatSource(uri)
-      || !formattingRolesAgree(text, aliases, workspace.tagAliases) || !isCurrentFormatContext(uri);
+      || !formattingRolesAgree(text, aliases, workspace.tagAliases) || !await isCurrentFormatContext(uri)
+      || generation !== workspace.markup.generation;
   }
 
   function hasVariableDeclarationConflict(identity: string, passage: Passage, name: string): boolean {
@@ -1407,7 +1447,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     watched, shutdown, retire, ready: initialScan,
     refreshDiagnostics: () => workspace.refresh(),
     acceptsDocument: (doc: TextDocument) => !!scanError || isModelDocument(doc, sourceIdentity(doc.uri)),
-    hasSharedStorySource, hasVariableDeclarationConflict, hasFormattingConflict,
+    hasSharedStorySource, hasVariableDeclarationConflict, hasFormattingConflict, hasStaleSharedDestinations,
     isCompilerMember: (path: string) => compilerPaths?.has(path) && !compilerProject?.implicitSources
       && realProjectRoot !== undefined && findProjectRoot(realProjectRoot) === realProjectRoot
       && isRegularFile(resolve(realProjectRoot, COMPILER_CONFIG_FILENAME)),
