@@ -52,7 +52,7 @@ export interface PluginContext {
   /** Whether the macro configuration used to index references is still current. */
   isCurrentMacroConfig?(): boolean;
   /** Whether the story inputs still agree with the name index, or null if the request is stale. */
-  canCreatePassage?(uri: string): Promise<boolean | null>;
+  checkStorySources?(uri: string, checkSharedDestinations: boolean): Promise<boolean | null>;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
   diagnosticsActive?(): boolean;

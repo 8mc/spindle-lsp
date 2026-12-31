@@ -48,7 +48,7 @@ export interface CodeActionOptions {
   isSharedPassageSource?: PluginContext['isSharedPassageSource'];
   hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
   isCurrentIndexedSource?: PluginContext['isCurrentIndexedSource'];
-  allowPassageCreation?: boolean;
+  storySourcesCurrent?: boolean;
   /** Rewritten passage characters to validate eagerly per project; selection uses Infinity. */
   passageEditBudget?: number;
   /** Match the published message when a client drops diagnostic data. */
@@ -99,7 +99,6 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   let appendPassage: ((body: string) => TextEdit) | undefined;
   let sharedSource: boolean | undefined;
   const createPassage = (name: string) => {
-    if (options.allowPassageCreation === false) return;
     if (sharedSource ??= options.isSharedPassageSource?.(uri, { includePendingProjects: true }) ?? false) return;
     if (!creations.has(name)) {
       if (!appendPassage) {
@@ -182,6 +181,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
         actions.push(...declareVariable(diag, '$', declare));
         break;
       case DiagnosticCode.NoStoryVariables: {
+        if (options.storySourcesCurrent === false) break;
         const action = fixNoStoryVariables(workspace, options);
         if (action) actions.push(action);
         break;
@@ -190,7 +190,9 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
         actions.push(...declareVariable(diag, '%', declare));
         break;
       case DiagnosticCode.BrokenPassageLink:
-        actions.push(...fixBrokenLink(uri, diag, editPassage, createPassage));
+        if (options.storySourcesCurrent !== false) {
+          actions.push(...fixBrokenLink(uri, diag, editPassage, createPassage, workspace));
+        }
         break;
       // No quick fix for other diagnostic codes
     }
@@ -643,12 +645,14 @@ function fixUnquotedPassageName(uri: string, diag: SpindleDiagnostic, editPassag
 // ---------------------------------------------------------------------------
 
 function fixBrokenLink(uri: string, diag: SpindleDiagnostic, editPassage: PassageEdit,
-  createPassage: (name: string) => CodeAction | undefined,
+  createPassage: (name: string) => CodeAction | undefined, workspace: WorkspaceModel,
 ): CodeAction[] {
   if (diag.data?.kind !== 'unknown-passage') return [];
   const { name, suggestions } = diag.data;
+  if (workspace.hasPassageDestination(name)) return [];
   const actions: CodeAction[] = [];
   for (const suggestion of suggestions) {
+    if (!workspace.hasPassageDestination(suggestion)) continue;
     const action = passageAction(uri, diag, suggestion, `Change to '${suggestion}'`, editPassage);
     if (action) actions.push(action);
   }
@@ -717,7 +721,7 @@ export const codeActionsPlugin: SpindlePlugin = {
     const isCurrentTarget = ctx.isCurrentEditTarget ?? (() => true);
     const literals = supportsCodeActionLiterals(ctx.clientCapabilities);
     const compute = (uri: string, diagnostics: SpindleDiagnostic[],
-      options: Pick<CodeActionOptions, 'passageEditBudget' | 'allowMissingDiagnosticData' | 'allowPassageCreation'>) =>
+      options: Pick<CodeActionOptions, 'passageEditBudget' | 'allowMissingDiagnosticData' | 'storySourcesCurrent'>) =>
       computeCodeActions(uri, diagnostics, ctx.workspace, {
         workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
         openDocument: ctx.openDocument,
@@ -728,17 +732,21 @@ export const codeActionsPlugin: SpindlePlugin = {
       });
     const canApply = (action: CodeAction, canEdit: (uri: string) => boolean) =>
       (!action.createFile || ctx.canCreateFile) && action.edits.every(edit => canEdit(edit.uri));
-    const checkPassageCreation = (uri: string, diagnostics: SpindleDiagnostic[]) =>
-      diagnostics.some(diag => diag.code === DiagnosticCode.BrokenPassageLink) ? ctx.canCreatePassage?.(uri) : undefined;
+    const checkStorySources = (uri: string, diagnostics: SpindleDiagnostic[]) => {
+      const brokenLink = diagnostics.some(diag => diag.code === DiagnosticCode.BrokenPassageLink);
+      if (brokenLink || diagnostics.some(diag => diag.code === DiagnosticCode.NoStoryVariables)) {
+        return ctx.checkStorySources?.(uri, brokenLink);
+      }
+    };
 
     ctx.connection.onExecuteCommand(async params => {
       if (params.command !== APPLY_CODE_ACTION || !ctx.canApplyEdit) return null;
       const [uri, diagnostic, title] = params.arguments ?? [];
       if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)) return null;
-      const check = checkPassageCreation(uri, [diagnostic]);
-      const allowCreation = check ? await check : true;
-      if (allowCreation === null || !isCurrentTarget(uri) || ctx.isCurrentIndexedSource?.(uri) === false) return null;
-      const action = compute(uri, [diagnostic], { passageEditBudget: Infinity, allowPassageCreation: allowCreation })
+      const check = checkStorySources(uri, [diagnostic]);
+      const storySourcesCurrent = check ? await check : true;
+      if (storySourcesCurrent === null || !isCurrentTarget(uri) || ctx.isCurrentIndexedSource?.(uri) === false) return null;
+      const action = compute(uri, [diagnostic], { passageEditBudget: Infinity, storySourcesCurrent })
         .find(action => action.title === title);
       if (action && canApply(action, isCurrentTarget)) {
         await ctx.connection.workspace.applyEdit(codeActionEdit(action, ctx.documentVersion));
@@ -774,14 +782,14 @@ export const codeActionsPlugin: SpindlePlugin = {
           return diagnostic;
         });
 
-      const respond = (allowPassageCreation: boolean | null) => {
-        if (allowPassageCreation === null) return null;
+      const respond = (storySourcesCurrent: boolean | null) => {
+        if (storySourcesCurrent === null) return null;
         if (!isCurrentTarget(uri)) return [];
         // Clients without server-applied edits need complete direct edits.
         const actions = compute(uri, diagnostics, {
           passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
           allowMissingDiagnosticData: ctx.clientCapabilities?.textDocument?.publishDiagnostics?.dataSupport !== true,
-          allowPassageCreation,
+          storySourcesCurrent,
         });
         const currentTargets = new Map([[uri, true]]);
         const canEdit = (uri: string) => {
@@ -800,7 +808,7 @@ export const codeActionsPlugin: SpindlePlugin = {
           };
         });
       };
-      const check = checkPassageCreation(uri, diagnostics);
+      const check = checkStorySources(uri, diagnostics);
       return check ? check.then(respond) : respond(true);
     });
   },
