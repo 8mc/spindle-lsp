@@ -56,8 +56,7 @@ export function parsePassageHeader(rawLine: string, lineNumber: number): ParsedP
   const prefix = /^::\p{White_Space}*/u.exec(escaped.slice(bomLength));
   if (!prefix) return null;
 
-  // A valid name contains no unescaped delimiters. Consume each section
-  // once instead of retrying optional groups at every possible name boundary.
+  // The first unescaped delimiter ends the authored name span.
   const nameStart = bomLength + prefix[0].length;
   const delimiter = /[\[\]{}]/g;
   delimiter.lastIndex = nameStart;
@@ -70,30 +69,11 @@ export function parsePassageHeader(rawLine: string, lineNumber: number): ParsedP
   const name = decodedName.slice(0, trimmedEnd(decodedName));
   if (!name) return null;
 
-  let rest = boundary;
-  let tags: string[] = [];
-  if (escaped[rest] === '[') {
-    const end = escaped.indexOf(']', rest + 1);
-    if (end === -1 || /[\[{}]/.test(escaped.slice(rest + 1, end))) return null;
-    const decoded = line.slice(rest + 1, end).replace(/\\(.)/gs, '$1');
-    tags = decoded.match(/[^\p{White_Space}]+/gu) ?? [];
-    rest = end + 1;
-    while (rest < line.length && /\p{White_Space}/u.test(escaped[rest])) rest++;
-  }
-
-  let meta: Record<string, unknown> | undefined;
-  if (rest < line.length) {
-    const raw = line.slice(rest, trimmedEnd(line));
-    if (escaped[rest] !== '{' || !raw.endsWith('}')) return null;
-    try {
-      meta = JSON.parse(raw);
-    } catch {
-      // Metadata decoding is a compiler warning, not a lost passage boundary.
-      // Ask the compiler about this line alone so malformed delimiters or
-      // extra optional blocks still reject the header without a second lexer.
-      if (parseCompilerTwee(line.slice(bomLength)).passages.length !== 1) return null;
-    }
-  }
+  // The compiler owns the optional blocks, including the whitespace allowed
+  // after them. Parse the header in isolation to keep indexing later headers
+  // while a different header in the same document is being edited.
+  const parsed = first && parseCompilerTwee(line.slice(bomLength)).passages[0];
+  if (first && !parsed) return null;
 
   const headerRange: Range = {
     start: { line: lineNumber, character: 0 },
@@ -113,8 +93,8 @@ export function parsePassageHeader(rawLine: string, lineNumber: number): ParsedP
 
   return {
     name,
-    tags,
-    meta,
+    tags: parsed?.tags ?? [],
+    meta: parsed?.metadata,
     headerRange,
     nameRange,
   };

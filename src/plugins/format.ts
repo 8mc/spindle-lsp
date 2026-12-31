@@ -1,7 +1,8 @@
 import { splitLines } from '../core/text.js';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { TextDocument } from 'vscode-languageserver-textdocument';
-import type { TextEdit } from 'vscode-languageserver';
+import type { FormattingOptions, TextEdit } from 'vscode-languageserver';
 import type { Range } from '../core/types.js';
 import { requestedDocumentUri, type SpindlePlugin, type PluginContext } from '../core/plugin/plugin-api.js';
 import { formatPassage } from '@rohal12/spindle/tooling';
@@ -15,7 +16,7 @@ import type { SpindleTarget } from '../core/workspace/spindle-version.js';
 import { macroTokens } from '../core/markup/tokens.js';
 import { createsPassageBoundary, isMarkupPassage, isRuntimePassage, parsePassageHeader } from '../core/parsing/passage-parser.js';
 import { splitPassages, classifyPassage } from './format/segment.js';
-import { loadPrettier } from './format/prettier-bridge.js';
+import { loadPrettier, type IndentationOptions } from './format/prettier-bridge.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -32,6 +33,8 @@ export interface FormatOptions {
   isDedentingSubMacro?: (name: string) => boolean;
   /** If set, wrap prose lines exceeding this character count. */
   maxLineLength?: number;
+  /** Editor indentation defaults, overridden by project Prettier settings. */
+  indentation?: IndentationOptions;
 }
 
 export const LEGACY_FORMAT_NOTE = 'Skipped Twee 2 sources to preserve their passage headers.';
@@ -165,6 +168,11 @@ function passageFormatKind(header: string, line: number, aliases?: TagAliases) {
     || role.tags.includes('Twine.private') || (kind === 'normal' && !isMarkupPassage(role))) ? undefined : kind;
 }
 
+/** Candidate header lines inside a body can be malformed and still need to stay as authored. */
+function headerLines(body: string): string[] {
+  return splitLines(body).filter(line => /^\uFEFF*::/.test(line));
+}
+
 export function formattingRolesAgree(text: string, first?: TagAliases, second?: TagAliases): boolean {
   return first === second || splitPassages(text.slice(bomLength(text))).every(({ header, startLine }) =>
     passageFormatKind(header, startLine, first) === passageFormatKind(header, startLine, second));
@@ -174,7 +182,8 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
   const isBlock = options?.isBlock ?? buildDefaultIsBlock(text, options?.tagAliases);
   const isDedentingSubMacro = options?.isDedentingSubMacro
     ?? ((name: string) => DEFAULT_DEDENTING.has(name.toLowerCase()));
-  const prettier = await loadPrettier(options?.filePath);
+  const prettier = await loadPrettier(options?.filePath, options?.indentation);
+  const indentation = options?.indentation && (prettier?.options ?? options.indentation);
 
   const passages = splitPassages(text);
   const resultLines: string[] = [];
@@ -209,10 +218,14 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
       isBlock,
       isDedentingSubMacro,
       maxLineLength: options?.maxLineLength,
+      indent: indentation?.useTabs ? 'tab' : indentation?.tabWidth,
     });
     // Formatters for embedded languages can trim FEFF as whitespace. Twee keeps it as content.
     const lostFeff = passage.body.includes('\uFEFF') && body.split('\uFEFF').length < passage.body.split('\uFEFF').length;
-    const safeBody = lostFeff || (body !== passage.body && createsPassageBoundary(passage.body, body)) ? passage.body : body;
+    // Preserve malformed headers in the body and reject newly introduced headers.
+    const unsafeBoundary = body !== passage.body && (createsPassageBoundary(passage.body, body)
+      || !isDeepStrictEqual(headerLines(passage.body), headerLines(body)));
+    const safeBody = lostFeff || unsafeBoundary ? passage.body : body;
     resultLines.push(safeBody.replace(/\n$/, ''));
   }
 
@@ -347,9 +360,10 @@ export const formatPlugin: SpindlePlugin = {
     documentRangeFormattingProvider: true,
   },
   initialize(ctx: PluginContext) {
-    function formatEdits({ textDocument: { uri, [requestedDocumentUri]: requestedUri = uri }, range }: {
+    function formatEdits({ textDocument: { uri, [requestedDocumentUri]: requestedUri = uri }, range, options: formatting }: {
       textDocument: { uri: string; [requestedDocumentUri]?: string };
       range?: Range;
+      options?: FormattingOptions;
     }): Promise<TextEdit[]> | TextEdit[] | null {
       const languageId = ctx.documentLanguageId?.(uri);
       const text = ctx.workspace.documents.getText(uri);
@@ -363,6 +377,7 @@ export const formatPlugin: SpindlePlugin = {
           isDedentingSubMacro: name => DEFAULT_DEDENTING.has(name.toLowerCase()),
           filePath: workspace.formattingPath(requestedUri),
           tagAliases: workspace.tagAliases,
+          indentation: formatting && { tabWidth: formatting.tabSize, useTabs: !formatting.insertSpaces },
         };
         return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
       });

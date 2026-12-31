@@ -7,13 +7,14 @@ import { parse as parseYaml } from 'yaml';
 import { stripBom } from '../../core/workspace/document-store.js';
 
 type Prettier = typeof import('prettier');
+export type IndentationOptions = Pick<import('prettier').Options, 'tabWidth' | 'useTabs'>;
 
 let prettier: Promise<Prettier | null> | undefined;
 
 /** Prettier and the options it is given for a document's code, styles and HTML. */
 export interface PrettierSetup {
   prettier: PrettierLike;
-  options: object;
+  options: IndentationOptions;
 }
 
 /**
@@ -23,7 +24,7 @@ export interface PrettierSetup {
  * require SPINDLE_LSP_TRUSTED_FORMAT=1 in the host environment. Undefined when
  * Prettier is not installed: the code in passages then stays as written.
  */
-export async function loadPrettier(filePath?: string): Promise<PrettierSetup | undefined> {
+export async function loadPrettier(filePath?: string, indentation?: IndentationOptions): Promise<PrettierSetup | undefined> {
   prettier ??= import('prettier').catch(() => null);
   const p = await prettier;
   if (!p) return undefined;
@@ -39,7 +40,8 @@ export async function loadPrettier(filePath?: string): Promise<PrettierSetup | u
   }
   // Spindle and the Twee layer format LF text. Restore the document's EOL
   // once, in formatDocument; Prettier must not introduce CR or CRLF here.
-  return { prettier: p, options: { tabWidth: 2, ...resolved, endOfLine: 'lf' } };
+  const options = { tabWidth: 2, ...indentation, ...resolved, endOfLine: 'lf' };
+  return { prettier: p, options };
 }
 
 /** Discover with Prettier, but never invoke its executable config loaders. */

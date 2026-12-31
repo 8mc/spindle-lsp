@@ -10,7 +10,8 @@ import { FoldingRangeKind } from 'vscode-languageserver';
 export interface FoldingRangeItem {
   startLine: number;
   endLine: number;
-  kind?: string;
+  endCharacter?: number;
+  kind?: FoldingRangeKind;
 }
 
 /**
@@ -20,7 +21,7 @@ export interface FoldingRangeItem {
  *  - Passages: each passage header to the end of the passage (FoldingRangeKind.Region)
  *  - Block macros: matched {if}...{/if}, {for}...{/for}, etc.
  */
-export function computeFoldingRanges(uri: string, workspace: WorkspaceModel): FoldingRangeItem[] {
+export function computeFoldingRanges(uri: string, workspace: WorkspaceModel, lineFoldingOnly = true): FoldingRangeItem[] {
   if (workspace.documents.getText(uri) === undefined) return [];
 
   const ranges: FoldingRangeItem[] = [];
@@ -33,7 +34,7 @@ export function computeFoldingRanges(uri: string, workspace: WorkspaceModel): Fo
       ranges.push({
         startLine,
         endLine,
-        kind: 'region',
+        kind: FoldingRangeKind.Region,
       });
     }
   }
@@ -41,10 +42,17 @@ export function computeFoldingRanges(uri: string, workspace: WorkspaceModel): Fo
   // Block macro folding ranges: a macro with a closer, from its opener to its closer
   for (const passage of workspace.markup.get(uri)?.passages ?? []) {
     for (const node of walkNodes(passage.pairing.nodes)) {
-      if (node.token.type !== 'macro' || !node.body?.close) continue;
+      const close = node.body?.close;
+      if (node.token.type !== 'macro' || !close) continue;
       const startLine = passage.position(node.token.start).line;
-      const endLine = passage.position(node.body.close.start).line;
-      if (endLine > startLine) ranges.push({ startLine, endLine });
+      const end = passage.position(close.end);
+      if (lineFoldingOnly) {
+        const hasTrailingText = !/^[^\S\r\n]*(?:[\r\n]|$)/.test(passage.content.slice(close.end));
+        const endLine = end.line - Number(hasTrailingText);
+        if (endLine > startLine) ranges.push({ startLine, endLine });
+      } else if (end.line > startLine) {
+        ranges.push({ startLine, endLine: end.line, endCharacter: end.character });
+      }
     }
   }
 
@@ -61,13 +69,8 @@ export const foldingRangePlugin: SpindlePlugin = {
     foldingRangeProvider: true,
   },
   initialize(ctx: PluginContext) {
-    ctx.connection.onFoldingRanges(({ textDocument: { uri } }) => {
-      const ranges = ctx.workspace.withDocumentScope(uri, model => computeFoldingRanges(uri, model));
-      return ranges.map(r => ({
-        startLine: r.startLine,
-        endLine: r.endLine,
-        kind: r.kind === 'region' ? FoldingRangeKind.Region : undefined,
-      }));
-    });
+    const lineFoldingOnly = ctx.clientCapabilities?.textDocument?.foldingRange?.lineFoldingOnly === true;
+    ctx.connection.onFoldingRanges(({ textDocument: { uri } }) =>
+      ctx.workspace.withDocumentScope(uri, model => computeFoldingRanges(uri, model, lineFoldingOnly)));
   },
 };

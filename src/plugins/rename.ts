@@ -9,8 +9,7 @@ import { normalizeStoryData, readStoryData } from '../core/workspace/story-data.
 import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
 import { workspaceEdit } from '../core/plugin/workspace-edit.js';
 import { lexJs, parseBoundVariable, parseCode, parseDeclarations, passagePieces, pieceOffset, type Piece, type BoundVariable } from '@rohal12/spindle/tooling';
-import { collectVariableReferences } from '../core/parsing/executable-refs.js';
-import { sourceView, viewIndex } from '../core/markup/source-view.js';
+import { collectVariableReferences, variableNameRange } from '../core/parsing/executable-refs.js';
 import { positionToOffset, splitLines } from '../core/text.js';
 import { bracketLinkMismatch } from '../core/parsing/link-runtime.js';
 import { encodeEnclosingMarkup, importedPassageRefs, passageRefAt, type PassageRef } from '../core/markup/passage-refs.js';
@@ -23,7 +22,6 @@ import {
   findVariableReferences,
   findTransientReferences,
   findWidgetReferences,
-  variableAt,
 } from './references.js';
 
 // ---------------------------------------------------------------------------
@@ -220,18 +218,9 @@ function renameSymbol(uri: string, symbol: SymbolInfo, newName: string, workspac
           addEdit(ref.uri, ref.range, encodeEnclosingMarkup(passage, start, end, spelling));
           continue;
         }
-        const view = sourceView(passage, start, end);
-        const index = viewIndex(view, start);
-        let base: [number, number] | undefined;
-        lexJs(view.text.slice(index, viewIndex(view, end)), {
-          variable(sigil, name, at, _nesting, nameEnd) {
-            if (at === 0 && sigil === symbol.sigil && name === symbol.name) {
-              base = [pieceOffset(view, index + 1), pieceOffset(view, index + nameEnd)];
-            }
-          },
-        });
+        const base = variableNameRange(passage, { start, end, sigil: symbol.sigil, name: symbol.name });
         if (!base) throw new RenameError('Cannot locate the variable name safely.').at(ref.uri, ref.range);
-        addEdit(ref.uri, passage.range(...base), bareName);
+        addEdit(ref.uri, base, bareName);
       }
       break;
     }
@@ -550,13 +539,10 @@ function misreadRewrite(
 // Symbol resolution
 // ---------------------------------------------------------------------------
 
-interface SymbolInfo {
-  kind: 'passage' | 'variable' | 'widget';
+type SymbolInfo = {
   name: string;
   range: Range;
-  /** Variable namespace: `$` story variable or `%` transient. */
-  sigil?: '$' | '%';
-}
+} & ({ kind: 'passage' | 'widget' } | { kind: 'variable'; sigil: '$' | '%' });
 
 function resolveSymbolAtCursor(
   uri: string,
@@ -569,7 +555,7 @@ function resolveSymbolAtCursor(
   }
 
   // --- $variable / %transient ---
-  const variable = variableAt(uri, position, workspace);
+  const variable = workspace.variables.referenceAt(uri, position, true);
   if (variable) {
     const declarations = variable.sigil === '%' ? workspace.variables.getDeclaredTransient() : workspace.variables.getDeclared();
     if (declarations.has(variable.name) && !declarations.get(variable.name)?.declarationUri) return null;
@@ -607,16 +593,23 @@ function resolveSymbolAtCursor(
 
 function conflictingRenameTargets(
   edits: ReadonlyMap<string, RenameEdit[]>,
-  { isCurrentEditTarget }: PluginContext,
+  { isCurrentEditTarget, openDocument, workspace }: PluginContext,
 ): ResponseError<void> | undefined {
   const byFile = new Map<string, string>();
-  for (const uri of edits.keys()) {
+  for (const [uri, changes] of edits) {
     if (isCurrentEditTarget && !isCurrentEditTarget(uri)) {
       return new ResponseError(ErrorCodes.InvalidParams,
         `Cannot rename: the source path for ${uri} changed. Reopen the source before renaming.`);
     }
-    if (edits.size < 2) continue;
     if (!uri.startsWith('file:')) continue;
+    // A closed file has no client text snapshot. An editor may omit the BOM
+    // from its text model, making first-line edits in disk coordinates unsafe.
+    if (changes.some(({ range }) => range.start.line === 0) && workspace.documents.getText(uri)?.startsWith('\uFEFF')
+      && openDocument?.(uri)?.uri !== uri) {
+      return new ResponseError(ErrorCodes.InvalidParams,
+        `Cannot rename: open ${uri} so the editor can provide the first-line coordinates of the file with a byte order mark.`);
+    }
+    if (edits.size < 2) continue;
     const path = fileURLToPath(uri);
     const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
     if (!stat?.isFile()) continue;

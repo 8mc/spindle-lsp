@@ -30,6 +30,24 @@ afterEach(() => {
 });
 
 describe('CLI format command', () => {
+  it.each(['[tag]\u00a0', '{}\u0085', '[tag] \t', '{} \t'])('keeps compiler header boundaries for %j (#736)', async suffix => {
+    const filePath = join(tmpDir, 'test.tw');
+    const header = `::  Card ${suffix}`;
+    writeFileSync(filePath, `:: Start\nHello\n\n${header}\nWorld\n`);
+    const { exitCode } = await captureStdout(() => runFormat([filePath]));
+    expect(exitCode).toBe(0);
+    expect(readFileSync(filePath, 'utf8').split('\n')[3]).toBe(suffix.endsWith('\t') ? `:: Card ${suffix.trimEnd()}` : header);
+  });
+
+  it('preserves a malformed header inside a block macro (#736)', async () => {
+    const filePath = join(tmpDir, 'test.tw');
+    const source = ':: Start\n{if true}\n:: Card [tag]\u00a0\n{/if}\n';
+    writeFileSync(filePath, source);
+    const { exitCode } = await captureStdout(() => runFormat([filePath]));
+    expect(exitCode).toBe(0);
+    expect(readFileSync(filePath, 'utf8')).toBe(source);
+  });
+
   it('formats files in place', async () => {
     const filePath = join(tmpDir, 'test.tw');
     writeFileSync(filePath, ':: Start\n{if $x}\n{set $y = 1}\n{/if}');

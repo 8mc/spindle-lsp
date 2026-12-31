@@ -45,12 +45,12 @@ it('reports a malformed header even when no passage could be indexed (#197)', ()
 });
 
 it.each(['\u0085', '\u00a0', '\u000b', '\u2028'])(
-  'reports compiler errors in indexed optional-block headers followed by %j (#197)', space => {
+  'reports compiler errors for optional-block headers followed by %j (#197, #736)', space => {
     for (const block of ['[tag]', '{}']) {
       const header = `:: Start ${block}${space}`;
-      const text = `:: StoryVariables\n${header}\nhello\n`;
+      const text = `:: StoryVariables\n${header}\nhello\n:: Start\nworld\n`;
       const model = workspace(text);
-      expect(model.passages.getPassage('Start')).toBeDefined();
+      expect(model.passages.getPassages('Start').map(passage => passage.headerEnd.start.line)).toEqual([3]);
       const errors = parseTwee(text).diagnostics.filter(d => d.level === 'error');
       expect(errors).toHaveLength(1);
       expect(computeDiagnostics(uri, model).filter(d => d.code === 'SP002')).toEqual([{
