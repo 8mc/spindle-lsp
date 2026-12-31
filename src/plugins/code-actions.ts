@@ -7,7 +7,7 @@ import type { ClientCapabilities, Command, WorkspaceEdit } from 'vscode-language
 import { workspaceEdit } from '../core/plugin/workspace-edit.js';
 import type { Position, Range } from '../core/types.js';
 import type { WorkspaceModel } from '../core/workspace/workspace-model.js';
-import type { SpindlePlugin, PluginContext } from '../core/plugin/plugin-api.js';
+import type { SpindlePlugin, PluginContext, StorySourceChecks } from '../core/plugin/plugin-api.js';
 import { DiagnosticCode, type SpindleDiagnostic } from '../core/diagnostic-codes.js';
 import { computeDiagnostics } from './diagnostics.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -48,7 +48,7 @@ export interface CodeActionOptions {
   isSharedPassageSource?: PluginContext['isSharedPassageSource'];
   hasVariableDeclarationConflict?: PluginContext['hasVariableDeclarationConflict'];
   isCurrentIndexedSource?: PluginContext['isCurrentIndexedSource'];
-  storySourcesCurrent?: boolean;
+  storySourcesCurrent?: StorySourceChecks;
   /** Rewritten passage characters to validate eagerly per project; selection uses Infinity. */
   passageEditBudget?: number;
   /** Match the published message when a client drops diagnostic data. */
@@ -181,7 +181,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
         actions.push(...declareVariable(diag, '$', declare));
         break;
       case DiagnosticCode.NoStoryVariables: {
-        if (options.storySourcesCurrent === false) break;
+        if (options.storySourcesCurrent?.storyVariablesOwner === false) break;
         const action = fixNoStoryVariables(workspace, options);
         if (action) actions.push(action);
         break;
@@ -190,7 +190,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
         actions.push(...declareVariable(diag, '%', declare));
         break;
       case DiagnosticCode.BrokenPassageLink:
-        if (options.storySourcesCurrent !== false) {
+        if (options.storySourcesCurrent?.sharedDestinations !== false) {
           actions.push(...fixBrokenLink(uri, diag, editPassage, createPassage, workspace));
         }
         break;
@@ -719,10 +719,13 @@ export const codeActionsPlugin: SpindlePlugin = {
   }),
   initialize(ctx: PluginContext) {
     const isCurrentTarget = ctx.isCurrentEditTarget ?? (() => true);
+    const isCurrentSource = (uri: string) => isCurrentTarget(uri) && ctx.isCurrentIndexedSource?.(uri) !== false;
+    const isCurrentActionTarget = (uri: string) => ctx.workspace.documents.has(uri) ? isCurrentSource(uri) : isCurrentTarget(uri);
     const literals = supportsCodeActionLiterals(ctx.clientCapabilities);
     const compute = (uri: string, diagnostics: SpindleDiagnostic[],
       options: Pick<CodeActionOptions, 'passageEditBudget' | 'allowMissingDiagnosticData' | 'storySourcesCurrent'>) =>
-      computeCodeActions(uri, diagnostics, ctx.workspace, {
+      computeCodeActions(uri, ctx.isCurrentMacroConfig?.(true) === false
+        ? diagnostics.filter(diag => diag.code === DiagnosticCode.NoStoryVariables) : diagnostics, ctx.workspace, {
         workspaceRoot: ctx.projectRoot?.() ?? ctx.config.workspaceRoot,
         openDocument: ctx.openDocument,
         isSharedPassageSource: ctx.isSharedPassageSource,
@@ -733,9 +736,10 @@ export const codeActionsPlugin: SpindlePlugin = {
     const canApply = (action: CodeAction, canEdit: (uri: string) => boolean) =>
       (!action.createFile || ctx.canCreateFile) && action.edits.every(edit => canEdit(edit.uri));
     const checkStorySources = (uri: string, diagnostics: SpindleDiagnostic[]) => {
-      const brokenLink = diagnostics.some(diag => diag.code === DiagnosticCode.BrokenPassageLink);
-      if (brokenLink || diagnostics.some(diag => diag.code === DiagnosticCode.NoStoryVariables)) {
-        return ctx.checkStorySources?.(uri, brokenLink);
+      const sharedDestinations = diagnostics.some(diag => diag.code === DiagnosticCode.BrokenPassageLink);
+      const storyVariablesOwner = diagnostics.some(diag => diag.code === DiagnosticCode.NoStoryVariables);
+      if (sharedDestinations || storyVariablesOwner) {
+        return ctx.checkStorySources?.(uri, { sharedDestinations, storyVariablesOwner });
       }
     };
 
@@ -743,12 +747,11 @@ export const codeActionsPlugin: SpindlePlugin = {
       if (params.command !== APPLY_CODE_ACTION || !ctx.canApplyEdit) return null;
       const [uri, diagnostic, title] = params.arguments ?? [];
       if (typeof uri !== 'string' || typeof title !== 'string' || !isSavedDiagnostic(diagnostic)) return null;
-      const check = checkStorySources(uri, [diagnostic]);
-      const storySourcesCurrent = check ? await check : true;
-      if (storySourcesCurrent === null || !isCurrentTarget(uri) || ctx.isCurrentIndexedSource?.(uri) === false) return null;
+      const storySourcesCurrent = await checkStorySources(uri, [diagnostic]);
+      if (storySourcesCurrent === null || !isCurrentSource(uri)) return null;
       const action = compute(uri, [diagnostic], { passageEditBudget: Infinity, storySourcesCurrent })
         .find(action => action.title === title);
-      if (action && canApply(action, isCurrentTarget)) {
+      if (action && canApply(action, target => target === uri || isCurrentActionTarget(target))) {
         await ctx.connection.workspace.applyEdit(codeActionEdit(action, ctx.documentVersion));
       }
       return null;
@@ -782,9 +785,9 @@ export const codeActionsPlugin: SpindlePlugin = {
           return diagnostic;
         });
 
-      const respond = (storySourcesCurrent: boolean | null) => {
+      const respond = (storySourcesCurrent?: StorySourceChecks | null) => {
         if (storySourcesCurrent === null) return null;
-        if (!isCurrentTarget(uri)) return [];
+        if (!isCurrentSource(uri)) return [];
         // Clients without server-applied edits need complete direct edits.
         const actions = compute(uri, diagnostics, {
           passageEditBudget: ctx.canApplyEdit ? undefined : Infinity,
@@ -793,7 +796,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         });
         const currentTargets = new Map([[uri, true]]);
         const canEdit = (uri: string) => {
-          const current = currentTargets.get(uri) ?? isCurrentTarget(uri);
+          const current = currentTargets.get(uri) ?? isCurrentActionTarget(uri);
           currentTargets.set(uri, current);
           return current;
         };
@@ -809,7 +812,7 @@ export const codeActionsPlugin: SpindlePlugin = {
         });
       };
       const check = checkStorySources(uri, diagnostics);
-      return check ? check.then(respond) : respond(true);
+      return check ? check.then(respond) : respond();
     });
   },
 };

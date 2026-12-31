@@ -19,6 +19,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { escape } from 'glob';
 import { isRegularFile, readRegularFile } from '../core/workspace/regular-files.js';
 import { readFormatContextSource } from '../core/workspace/format-context-source.js';
+import { missingStoryVariablesOwner } from '../core/workspace/story-variables-owner.js';
 import { canonicalSourceUri, physicalSourcePath } from '../core/workspace/source-order.js';
 
 import { WorkspaceModel } from '../core/workspace/workspace-model.js';
@@ -27,7 +28,7 @@ import { buildCapabilities } from './capabilities.js';
 import { gateConnection, requestDocumentUri, type Handler, type RegisterRequest } from './story-format-gate.js';
 import { allPlugins } from '../plugins/index.js';
 import { formattingRolesAgree } from '../plugins/format.js';
-import type { PluginContext, SpindleConfig, SpindlePlugin } from '../core/plugin/plugin-api.js';
+import type { PluginContext, SpindleConfig, SpindlePlugin, StorySourceChecks } from '../core/plugin/plugin-api.js';
 import type { Passage } from '../core/types.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
 import { findConfigRoot, loadConfigFromDisk } from '../core/workspace/config-loader.js';
@@ -266,6 +267,10 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
         const identity = sourceIdentity(uri);
         return hasSharedProjectConflict(peer => peer.hasStaleSharedDestinations(identity));
       },
+      hasNewSharedSources: uris => {
+        const identities = [...new Set(uris.map(sourceIdentity))];
+        return hasSharedProjectConflict(peer => peer.hasUnindexedSharedSources(identities));
+      },
       hasVariableDeclarationConflict: (passage, name) => {
         const identity = sourceIdentity(passage.uri);
         return [...projects.values()].some(entry => entry.project !== project
@@ -443,7 +448,7 @@ function distinct<T>(values: T[], key: (value: T) => string): T[] {
 
 function createProjectSession(connection: Connection, params: InitializeParams, workspaceRoot: string | undefined,
   registerRequest?: RegisterRequest,
-  routing?: Pick<PluginContext, 'publishDiagnostics' | 'diagnosticsActive' | 'isSharedPassageSource' | 'hasVariableDeclarationConflict'> & {
+  routing?: Pick<PluginContext, 'publishDiagnostics' | 'diagnosticsActive' | 'isSharedPassageSource' | 'hasNewSharedSources' | 'hasVariableDeclarationConflict'> & {
     liveDocument(uri: string): TextDocument | undefined;
     hasFormattingConflict(uri: string, text: string, aliases: CompilerProject['tagAliases']): Promise<boolean>;
     hasStaleSharedDestinations(uri: string): Promise<boolean>;
@@ -577,11 +582,13 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
           && editorIsCurrent();
         if (!FORMAT_REQUESTS.has(method)) return isCurrent;
         const generation = model.isDraft(uri) ? undefined : model.markup.generation;
-        const formatIsCurrent = () => isCurrent() && (generation === undefined || model.markup.generation === generation);
+        const macros = projectConfig.macros;
+        const formatIsCurrent = () => isCurrent() && projectConfig.macros === macros
+          && (generation === undefined || model.markup.generation === generation);
         return async () => {
-          if (!formatIsCurrent() || !await isCurrentFormatContext(uri)) return false;
+          if (!formatIsCurrent()) return false;
           if (text !== undefined && await routing?.hasFormattingConflict(uri, text, model.tagAliases)) return false;
-          return formatIsCurrent();
+          return await isCurrentFormatContext(uri) && formatIsCurrent();
         };
       },
     };
@@ -604,6 +611,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       isCurrentIndexedSource,
       isCurrentMacroConfig,
       checkStorySources,
+      hasNewSharedSources: routing?.hasNewSharedSources,
       publishDiagnostics: routing?.publishDiagnostics,
       diagnosticsActive: routing?.diagnosticsActive,
       isSharedPassageSource: (uri, options) => isSecondarySource(uri) || !!routing?.isSharedPassageSource?.(uri, options),
@@ -1020,7 +1028,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       const added = paths.find(path => {
         if ((storiesOnly && !isStorySource(path)) || !canDiscoverWorkspaceFile(path)) return false;
         const uri = fsPathToUri(path);
-        return !workspace.documents.has(editorUris.get(uri) ?? uri) && (!storiesOnly || !unreadableStories.has(uri));
+        return !workspace.documents.has(editorUris.get(uri) ?? uri) && !unreadableStories.has(uri);
       });
       if (added) return `${added} has not been indexed.`;
     } catch {
@@ -1028,28 +1036,38 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     }
   }
 
-  function storySourcesAreCurrent(): boolean {
-    return workspace.documents.getUris().every(source => !workspace.includesStoryData(source)
-      || workspace.isMacroSource(source) || (belongsToModel(uriToFsPath(source)) && isCurrentIndexedSource(source)));
+  function storySourcesAreCurrent(includeMacroSources = false): boolean {
+    return workspace.documents.getUris().every(source => {
+      const relevant = workspace.isMacroSource(source) ? includeMacroSources && !workspace.isDraft(source)
+        : workspace.includesStoryData(source);
+      return !relevant || (belongsToModel(uriToFsPath(source)) && isCurrentIndexedSource(source));
+    });
   }
 
   async function storySourcesMatchIndex(): Promise<boolean> {
     return !await changedStoryProject(true) && unreadableStories.size === 0 && storySourcesAreCurrent();
   }
 
-  async function checkStorySources(uri: string, checkSharedDestinations: boolean): Promise<boolean | null> {
-    if (workspace.isDraft(uri)) return isCurrentIndexedSource(uri);
+  async function checkStorySources(uri: string, options: StorySourceChecks): Promise<StorySourceChecks | null> {
+    if (workspace.isDraft(uri)) {
+      const current = isCurrentIndexedSource(uri);
+      return { sharedDestinations: current, storyVariablesOwner: current };
+    }
     const generation = workspace.markup.generation;
     const editorIsCurrent = captureEditor(uri);
-    const current = await storySourcesMatchIndex()
-      && !(checkSharedDestinations && await routing?.hasStaleSharedDestinations(uri));
+    const owner = options.storyVariablesOwner ? missingStoryVariablesOwner(workspace) : undefined;
+    const [staleDestinations, sharedOwner] = await Promise.all([
+      options.sharedDestinations && routing?.hasStaleSharedDestinations(uri),
+      owner !== undefined && routing?.hasNewSharedSources?.([owner]),
+    ]);
+    const current = await storySourcesMatchIndex();
     if (!canRunRequest('onCodeAction', uri) || generation !== workspace.markup.generation || !editorIsCurrent()) return null;
-    return current;
+    return { sharedDestinations: current && !staleDestinations, storyVariablesOwner: current && !sharedOwner };
   }
 
   async function isCurrentFormatContext(uri: string): Promise<boolean> {
-    if (workspace.isDraft(uri)) return isCurrentIndexedSource(uri);
-    return !await changedStoryProject(true) && storySourcesAreCurrent() && [...unreadableStories.keys()].every(source => {
+    if (workspace.isDraft(uri)) return isCurrentMacroConfig() && isCurrentIndexedSource(uri);
+    return !await changedStoryProject() && isCurrentMacroConfig() && storySourcesAreCurrent(true) && [...unreadableStories.keys()].every(source => {
       // Malformed non-metadata sources can be skipped by the format scan.
       // A save may have turned one into a source of StoryData.
       const path = uriToFsPath(source);
@@ -1134,7 +1152,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     const name = options?.existingLinkTarget;
     if (fixApplies) {
       if (!usesStorySource(identity)) return false;
-      if (scanError || unreadableStories.size > 0) return true;
+      if (scanError || unreadableStories.size > 0 || !isCurrentMacroConfig(true)) return true;
       // Unsaved passage names can shift generated destinations during media allocation.
       if (name !== undefined && (!workspace.isSpindleProject()
         || workspace.refreshMediaDestinations() !== undefined || workspace.hasPassageDestination(name))) return true;
@@ -1155,23 +1173,30 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return workspaceRoot !== undefined && workspace.documents.has(uri) && !workspace.isDraft(uri) && !workspace.isMacroSource(uri);
   }
 
-  async function hasUnindexedSharedSource(identity: string): Promise<boolean> {
-    const path = uriToFsPath(identity);
-    if (!realProjectRoot || !isAbsolute(path)) return false;
+  async function hasUnindexedSharedSources(identities: readonly string[]): Promise<boolean> {
+    const paths = identities.filter(identity => !hasSharedStorySource(identity)).map(uriToFsPath).filter(isAbsolute);
+    if (!realProjectRoot || !paths.length) return false;
+    if (identities.some(hasPendingStorySource)) return true;
     try {
       const root = findProjectRoot(realWorkspaceRoot ?? realProjectRoot);
       const current = await readCompilerProject(root);
-      if (current?.sourcePaths) return current.sourcePaths.has(path);
-      return path !== current?.output && isTweeFile(path) && isWithin(path, root)
-        && findProjectRoot(dirname(path), root) === root && (await findProjectSources(root)).includes(path);
+      const selected = current?.sourcePaths;
+      if (selected) return paths.some(path => selected.has(path));
+      const isLocalStory = (path: string) => path !== current?.output && isTweeFile(path)
+        && findProjectRoot(dirname(path), root) === root;
+      const candidates = paths.filter(path => isWithin(path, root) && isLocalStory(path));
+      if (!candidates.length) return false;
+      const sources = new Set((await findProjectSources(root)).filter(isLocalStory));
+      // An already indexed standalone view becomes a separate story when another input appears.
+      return candidates.some(path => sources.has(path) && (sources.size > 1 || !usesStorySource(fsPathToUri(path))));
     } catch {
-      return false; // This project has no indexed claim to the source and cannot load its compiler inputs.
+      return false; // Indexed shared sources are guarded separately.
     }
   }
 
   async function hasStaleSharedDestinations(identity: string): Promise<boolean> {
     if (hasPendingStorySource(identity)) return true;
-    if (!usesStorySource(identity)) return hasUnindexedSharedSource(identity);
+    if (!usesStorySource(identity)) return hasUnindexedSharedSources([identity]);
     const generation = workspace.markup.generation;
     return !await storySourcesMatchIndex() || generation !== workspace.markup.generation;
   }
@@ -1179,7 +1204,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   async function hasFormattingConflict(identity: string, text: string, aliases: CompilerProject['tagAliases']): Promise<boolean> {
     if (hasPendingStorySource(identity)) return true;
     if (!usesStorySource(identity)) {
-      return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) || hasUnindexedSharedSource(identity);
+      return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) || hasUnindexedSharedSources([identity]);
     }
     const uri = editorUris.get(identity) ?? identity;
     const generation = workspace.markup.generation;
@@ -1226,14 +1251,15 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     }
   }
 
-  function isCurrentMacroConfig(): boolean {
+  function isCurrentMacroConfig(allowStartupFallback = false): boolean {
     if (!realWorkspaceRoot) return true;
     try {
       const current = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
       // Macro names are case-insensitive, so the order of overrides can matter.
       return isDeepStrictEqual(Object.entries(projectConfig.macros), Object.entries(current.macros));
-    } catch {
-      return false;
+    } catch (error) {
+      // Quick fixes can still use built-ins when the same unavailable config was ignored at startup.
+      return allowStartupFallback && startupConfigError === `Could not load macro config: ${(error as Error).message}`;
     }
   }
 
@@ -1244,6 +1270,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       const current = loadConfigFromDisk(findConfigRoot(realWorkspaceRoot));
       workspace.macros.loadConfig(current.macros);
       projectConfig = current;
+      startupConfigError = undefined;
       showSchemaErrors(workspace.macros.configuredSchemaErrors());
       console.error('[spindle-lsp] reloaded config macros:', Object.keys(projectConfig.macros).length);
     } catch (err) {
@@ -1447,7 +1474,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     watched, shutdown, retire, ready: initialScan,
     refreshDiagnostics: () => workspace.refresh(),
     acceptsDocument: (doc: TextDocument) => !!scanError || isModelDocument(doc, sourceIdentity(doc.uri)),
-    hasSharedStorySource, hasVariableDeclarationConflict, hasFormattingConflict, hasStaleSharedDestinations,
+    hasSharedStorySource, hasVariableDeclarationConflict, hasFormattingConflict, hasStaleSharedDestinations, hasUnindexedSharedSources,
     isCompilerMember: (path: string) => compilerPaths?.has(path) && !compilerProject?.implicitSources
       && realProjectRoot !== undefined && findProjectRoot(realProjectRoot) === realProjectRoot
       && isRegularFile(resolve(realProjectRoot, COMPILER_CONFIG_FILENAME)),

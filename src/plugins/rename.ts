@@ -656,12 +656,17 @@ export const renamePlugin: SpindlePlugin = {
       try {
         const { symbol, edits, checkMedia } = planRename(uri, position, newName, workspace);
         const edit = workspaceEdit(edits, ctx.documentVersion);
-        const finish = () => {
+        const generation = workspace.markup.generation;
+        const editedSources = [...edits.keys()];
+        const finish = (newPeer = false) => {
+          if (generation !== workspace.markup.generation) {
+            return new ResponseError(ErrorCodes.InvalidParams, 'The story changed while checking the rename. Retry with the current sources.');
+          }
           if (edits.size && ctx.isCurrentMacroConfig?.() === false) {
             return new ResponseError(ErrorCodes.InvalidParams,
               'Cannot rename: The macro configuration changed or could not be read. Wait for it to be indexed.');
           }
-          if ([...edits.keys()].some(uri => ctx.isSharedPassageSource?.(uri))) {
+          if (newPeer || editedSources.some(uri => ctx.isSharedPassageSource?.(uri))) {
             return new ResponseError(ErrorCodes.InvalidParams, 'Cannot rename: an edited source also belongs to another active story project.');
           }
           const isCurrentSource = ctx.isCurrentIndexedSource;
@@ -676,25 +681,25 @@ export const renamePlugin: SpindlePlugin = {
           }
           return conflictingRenameTargets(edits, ctx) ?? edit;
         };
+        const checkPeers = () => edits.size && ctx.hasNewSharedSources
+          ? ctx.hasNewSharedSources(editedSources).then(finish)
+          : finish();
         if (symbol?.kind === 'passage' && edits.size && checkMedia && workspace.compilerMedia.length) {
-          const generation = workspace.markup.generation;
           const updated = new Map([...edits].map(([uri, changes]) => {
             const doc = TextDocument.create(uri, 'twee', 0, workspace.documents.getText(uri)!);
             return [uri, TextDocument.applyEdits(doc, changes)];
           }));
           return workspace.movedMediaDestination(updated).then(moved => {
-            if (generation !== workspace.markup.generation) {
-              return new ResponseError(ErrorCodes.InvalidParams, 'The story changed while checking the rename. Retry with the current sources.');
-            }
+            if (generation !== workspace.markup.generation) return finish();
             if (moved !== undefined) {
               const error = new RenameError(`Cannot rename: the compiler would change the generated media destination ${JSON.stringify(moved)}.`)
                 .at(uri, symbol.range);
               return new ResponseError(ErrorCodes.InvalidParams, error.message);
             }
-            return finish();
+            return checkPeers();
           });
         }
-        return finish();
+        return checkPeers();
       } catch (error) {
         if (error instanceof RenameError) {
           return new ResponseError(ErrorCodes.InvalidParams, error.message);

@@ -5,6 +5,11 @@ import type { Passage } from '../types.js';
 /** Original editor URI when the request was routed to an equivalent buffer. */
 export const requestedDocumentUri = Symbol('requestedDocumentUri');
 
+export interface StorySourceChecks {
+  sharedDestinations: boolean;
+  storyVariablesOwner: boolean;
+}
+
 /**
  * Interface that every Spindle feature plugin must implement.
  *
@@ -50,9 +55,11 @@ export interface PluginContext {
   /** Whether the live buffer or disk text still matches the indexed source. */
   isCurrentIndexedSource?(uri: string): boolean;
   /** Whether the macro configuration used to index references is still current. */
-  isCurrentMacroConfig?(): boolean;
+  isCurrentMacroConfig?(allowStartupFallback?: boolean): boolean;
   /** Whether the story inputs still agree with the name index, or null if the request is stale. */
-  checkStorySources?(uri: string, checkSharedDestinations: boolean): Promise<boolean | null>;
+  checkStorySources?(uri: string, options: StorySourceChecks): Promise<StorySourceChecks | null>;
+  /** Whether an active peer has started using any of these sources since indexing. */
+  hasNewSharedSources?(uris: readonly string[]): Promise<boolean>;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
   publishDiagnostics?(params: PublishDiagnosticsParams): void;
   diagnosticsActive?(): boolean;
