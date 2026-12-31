@@ -2604,6 +2604,46 @@ describe('Integration: LSP server over stdio', () => {
     }
   });
 
+  it('withholds edits when an active compiler project starts sharing the source before a watch notification (#725, #727)', async () => {
+    const chapter = ':: Chapter [library]\nconst x={a:1}\n:: Location\n[[Hlal]]\n';
+    const shared = makeTempWorkspace({ 'chapter.tw': chapter });
+    const sources = ['story.tw', join(shared, 'chapter.tw')];
+    const story = ':: StoryVariables\n:: Hall\n';
+    const first = makeTempWorkspace({
+      'story.tw': story, 'twee-ts.config.json': JSON.stringify({ sources, tagAliases: { library: 'script' } }),
+    });
+    const separate = JSON.stringify({ sources: ['story.tw'] });
+    const otherStory = ':: StoryVariables\n:: Hlal\n';
+    const second = makeTempWorkspace({ 'story.tw': otherStory, 'twee-ts.config.json': separate });
+    const session = await startLsp(null);
+    const firstUri = uriFor(first, 'story.tw');
+    const secondUri = uriFor(second, 'story.tw');
+    const uri = uriFor(shared, 'chapter.tw');
+    await didOpen(session, firstUri, story);
+    await documentSymbolNames(session, firstUri);
+    await didOpen(session, uri, chapter);
+    await didOpen(session, secondUri, otherStory);
+    const diagnostic = (await session.waitForDiagnostics(uri, hasCode('SP300'))).find(item => item.code === 'SP300')!;
+    const actions = () => session.conn.sendRequest<CodeAction[]>('textDocument/codeAction', {
+      textDocument: { uri }, range: diagnostic.range, context: { diagnostics: [diagnostic] },
+    });
+    const format = () => session.conn.sendRequest<TextEdit[] | null>('textDocument/formatting', {
+      textDocument: { uri }, options: { tabSize: 2, insertSpaces: true },
+    });
+    const fixes = await actions();
+    expect(fixes.map(action => action.title)).toContain("Change to 'Hall'");
+    const edits = await format();
+    expect(edits).not.toEqual(null);
+    expect(edits).not.toEqual([]);
+
+    const config = join(second, 'twee-ts.config.json');
+    writeFileSync(config, JSON.stringify({ sources }));
+    expect(await Promise.all([actions(), format()])).toEqual([[], null]);
+
+    writeFileSync(config, separate);
+    expect(await Promise.all([actions(), format()])).toEqual([fixes, edits]);
+  });
+
   it('indexes explicit compiler inputs in secondary roots and guards edits to them (#652)', async () => {
     const story = ':: Start\n[[Chapter]]\n';
     const chapter = ':: Chapter\n';

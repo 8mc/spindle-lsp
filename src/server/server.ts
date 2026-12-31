@@ -1041,8 +1041,8 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     if (workspace.isDraft(uri)) return isCurrentIndexedSource(uri);
     const generation = workspace.markup.generation;
     const editorIsCurrent = captureEditor(uri);
-    const sharedConflict = checkSharedDestinations && await routing?.hasStaleSharedDestinations(uri);
-    const current = !sharedConflict && await storySourcesMatchIndex();
+    const current = await storySourcesMatchIndex()
+      && !(checkSharedDestinations && await routing?.hasStaleSharedDestinations(uri));
     if (!canRunRequest('onCodeAction', uri) || generation !== workspace.markup.generation || !editorIsCurrent()) return null;
     return current;
   }
@@ -1155,16 +1155,32 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return workspaceRoot !== undefined && workspace.documents.has(uri) && !workspace.isDraft(uri) && !workspace.isMacroSource(uri);
   }
 
+  async function hasUnindexedSharedSource(identity: string): Promise<boolean> {
+    const path = uriToFsPath(identity);
+    if (!realProjectRoot || !isAbsolute(path)) return false;
+    try {
+      const root = findProjectRoot(realWorkspaceRoot ?? realProjectRoot);
+      const current = await readCompilerProject(root);
+      if (current?.sourcePaths) return current.sourcePaths.has(path);
+      return path !== current?.output && isTweeFile(path) && isWithin(path, root)
+        && findProjectRoot(dirname(path), root) === root && (await findProjectSources(root)).includes(path);
+    } catch {
+      return false; // This project has no indexed claim to the source and cannot load its compiler inputs.
+    }
+  }
+
   async function hasStaleSharedDestinations(identity: string): Promise<boolean> {
     if (hasPendingStorySource(identity)) return true;
-    if (!usesStorySource(identity)) return false;
+    if (!usesStorySource(identity)) return hasUnindexedSharedSource(identity);
     const generation = workspace.markup.generation;
     return !await storySourcesMatchIndex() || generation !== workspace.markup.generation;
   }
 
   async function hasFormattingConflict(identity: string, text: string, aliases: CompilerProject['tagAliases']): Promise<boolean> {
     if (hasPendingStorySource(identity)) return true;
-    if (!usesStorySource(identity)) return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) ?? false;
+    if (!usesStorySource(identity)) {
+      return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) || hasUnindexedSharedSource(identity);
+    }
     const uri = editorUris.get(identity) ?? identity;
     const generation = workspace.markup.generation;
     return !!scanError || !workspace.isSpindleDocument(uri) || workspace.isLegacyFormatSource(uri)
