@@ -932,22 +932,28 @@ describe('Integration: LSP server over stdio', () => {
       : [{ startLine: 1, endLine: 3, endCharacter: 5 }, { startLine: 3, endLine: 5, endCharacter: 5 }]);
   });
 
-  it('prepares a root rename only from the variable spelling (#738)', async () => {
-    const source = ':: StoryVariables\n$player = {health: 10}\n:: Start\n{$player.health}\n';
+  it.each([
+    ['{$player.health}', '{$hero.health}', '$player'],
+    ['{textbox "player.health"}', '{textbox "hero.health"}', 'player'],
+    [String.raw`{textbox "$\u0070layer.health"}`, '{textbox "$hero.health"}', String.raw`$\u0070layer`],
+  ])('prepares a root rename only from the variable spelling in %s (#738)', async (usage, renamed, spelling) => {
+    const source = `:: StoryVariables\n$player = {health: 10}\n:: Start\n${usage}\n`;
     const dir = makeTempWorkspace({ 'story.tw': source });
     const uri = uriFor(dir, 'story.tw');
     const session = await startLsp(dir);
     await didOpen(session, uri, source);
-    const root = { textDocument: { uri }, position: { line: 3, character: 4 } };
-    const member = { ...root, position: { line: 3, character: 11 } };
+    const start = usage.indexOf(spelling);
+    const end = start + spelling.length;
+    const root = { textDocument: { uri }, position: { line: 3, character: start + 1 } };
+    const member = { ...root, position: { line: 3, character: end + 3 } };
     expect(await session.conn.sendRequest('textDocument/prepareRename', member)).toBeNull();
     expect(await session.conn.sendRequest('textDocument/rename', { ...member, newName: 'stamina' })).toEqual({ changes: {} });
     expect(await session.conn.sendRequest('textDocument/prepareRename', root)).toEqual({
-      placeholder: 'player', range: { start: { line: 3, character: 1 }, end: { line: 3, character: 8 } },
+      placeholder: 'player', range: { start: { line: 3, character: start }, end: { line: 3, character: end } },
     });
     const { changes } = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', { ...root, newName: 'hero' });
     expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, source), changes![uri]))
-      .toBe(':: StoryVariables\n$hero = {health: 10}\n:: Start\n{$hero.health}\n');
+      .toBe(`:: StoryVariables\n$hero = {health: 10}\n:: Start\n${renamed}\n`);
   });
 
   it.each([

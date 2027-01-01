@@ -220,7 +220,8 @@ export class VariableTracker {
           fullName: ref.path,
           range: passage.range(ref.start, ref.end),
         };
-        if (ref.path === ref.name) usage.rootRange = usage.range;
+        if (ref.binding) usage.rootRange = passage.range(ref.start, ref.binding.nameEnd);
+        else if (ref.path === ref.name) usage.rootRange = usage.range;
         else {
           const name = variableNameRange(passage, ref);
           if (name) usage.rootRange = { start: usage.range.start, end: name.end };
