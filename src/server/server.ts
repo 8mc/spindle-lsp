@@ -27,7 +27,6 @@ import { loadPlugins } from '../core/plugin/plugin-loader.js';
 import { buildCapabilities } from './capabilities.js';
 import { gateConnection, requestDocumentUri, type Handler, type RegisterRequest } from './story-format-gate.js';
 import { allPlugins } from '../plugins/index.js';
-import { formattingRolesAgree } from '../plugins/format.js';
 import type { PluginContext, SpindleConfig, SpindlePlugin, StorySourceChecks } from '../core/plugin/plugin-api.js';
 import type { Passage } from '../core/types.js';
 import type { StoryFormat } from '../core/workspace/story-format.js';
@@ -259,9 +258,9 @@ function routeRootlessProjects(connection: Connection, params: InitializeParams)
         return [...projects.values()].some(entry => entry.project !== project
           && entry.project.hasSharedStorySource(identity, options));
       },
-      hasFormattingConflict: (uri, text, aliases) => {
+      hasFormattingConflict: (uri, text, agrees) => {
         const identity = sourceIdentity(uri);
-        return hasSharedProjectConflict(peer => peer.hasFormattingConflict(identity, text, aliases));
+        return hasSharedProjectConflict(peer => peer.hasFormattingConflict(identity, text, agrees));
       },
       hasStaleSharedDestinations: uri => {
         const identity = sourceIdentity(uri);
@@ -448,9 +447,9 @@ function distinct<T>(values: T[], key: (value: T) => string): T[] {
 
 function createProjectSession(connection: Connection, params: InitializeParams, workspaceRoot: string | undefined,
   registerRequest?: RegisterRequest,
-  routing?: Pick<PluginContext, 'publishDiagnostics' | 'diagnosticsActive' | 'isSharedPassageSource' | 'hasNewSharedSources' | 'hasVariableDeclarationConflict'> & {
+  routing?: Pick<PluginContext, 'publishDiagnostics' | 'diagnosticsActive' | 'isSharedPassageSource' | 'hasNewSharedSources'
+    | 'hasVariableDeclarationConflict' | 'hasFormattingConflict'> & {
     liveDocument(uri: string): TextDocument | undefined;
-    hasFormattingConflict(uri: string, text: string, aliases: CompilerProject['tagAliases']): Promise<boolean>;
     hasStaleSharedDestinations(uri: string): Promise<boolean>;
   },
 ) {
@@ -585,11 +584,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
         const macros = projectConfig.macros;
         const formatIsCurrent = () => isCurrent() && projectConfig.macros === macros
           && (generation === undefined || model.markup.generation === generation);
-        return async () => {
-          if (!formatIsCurrent()) return false;
-          if (text !== undefined && await routing?.hasFormattingConflict(uri, text, model.tagAliases)) return false;
-          return await isCurrentFormatContext(uri) && formatIsCurrent();
-        };
+        return async () => formatIsCurrent() && await isCurrentFormatContext(uri) && formatIsCurrent();
       },
     };
   }, registerRequest);
@@ -611,6 +606,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
       isCurrentIndexedSource,
       isCurrentMacroConfig,
       checkStorySources,
+      hasFormattingConflict: routing?.hasFormattingConflict,
       hasNewSharedSources: routing?.hasNewSharedSources,
       publishDiagnostics: routing?.publishDiagnostics,
       diagnosticsActive: routing?.diagnosticsActive,
@@ -1051,7 +1047,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
   async function checkStorySources(uri: string, options: StorySourceChecks): Promise<StorySourceChecks | null> {
     if (workspace.isDraft(uri)) {
       const current = isCurrentIndexedSource(uri);
-      return { sharedDestinations: current, storyVariablesOwner: current };
+      return { sharedDestinations: current, storyVariablesOwner: current, variableDeclarations: current };
     }
     const generation = workspace.markup.generation;
     const editorIsCurrent = captureEditor(uri);
@@ -1062,7 +1058,11 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     ]);
     const current = await storySourcesMatchIndex();
     if (!canRunRequest('onCodeAction', uri) || generation !== workspace.markup.generation || !editorIsCurrent()) return null;
-    return { sharedDestinations: current && !staleDestinations, storyVariablesOwner: current && !sharedOwner };
+    return {
+      sharedDestinations: current && !staleDestinations,
+      storyVariablesOwner: current && !sharedOwner,
+      variableDeclarations: current,
+    };
   }
 
   async function isCurrentFormatContext(uri: string): Promise<boolean> {
@@ -1201,7 +1201,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     return !await storySourcesMatchIndex() || generation !== workspace.markup.generation;
   }
 
-  async function hasFormattingConflict(identity: string, text: string, aliases: CompilerProject['tagAliases']): Promise<boolean> {
+  async function hasFormattingConflict(identity: string, text: string, agrees: (peer: WorkspaceModel) => Promise<boolean>): Promise<boolean> {
     if (hasPendingStorySource(identity)) return true;
     if (!usesStorySource(identity)) {
       return compilerProject?.sourcePaths?.has(uriToFsPath(identity)) || hasUnindexedSharedSources([identity]);
@@ -1209,7 +1209,7 @@ function createProjectSession(connection: Connection, params: InitializeParams, 
     const uri = editorUris.get(identity) ?? identity;
     const generation = workspace.markup.generation;
     return !!scanError || !workspace.isSpindleDocument(uri) || workspace.isLegacyFormatSource(uri)
-      || !formattingRolesAgree(text, aliases, workspace.tagAliases) || !await isCurrentFormatContext(uri)
+      || workspace.documents.getText(uri) !== text || !await agrees(workspace) || !await isCurrentFormatContext(uri)
       || generation !== workspace.markup.generation;
   }
 

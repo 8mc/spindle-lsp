@@ -57,6 +57,8 @@ export function formatSarif(
     version: '2.1.0' as const,
     runs: [
       {
+        columnKind: 'utf16CodeUnits',
+        newlineSequences: ['\r\n', '\r', '\n'],
         tool: {
           driver: {
             name: 'spindle-lsp',
