@@ -1,4 +1,5 @@
 import { VERSION } from './version.js';
+import { escapeTerminalText } from './cli/terminal-text.js';
 
 const args = process.argv.slice(2);
 const terminator = args.indexOf('--');
@@ -49,8 +50,9 @@ if (optionArgs.includes('--help') || optionArgs.includes('-h')) {
 } else if (args[0] === 'mcp') {
   const { startMcpServer } = await import('./mcp/server.js');
   await startMcpServer(VERSION);
-} else if (args[0] && !args[0].startsWith('-')) {
-  console.error(`Unknown subcommand ${JSON.stringify(args[0])}. Run spindle-lsp --help for usage.`);
+} else if (args[0] !== undefined && !args[0].startsWith('-')) {
+  const command = escapeTerminalText(JSON.stringify(args[0]));
+  console.error(`Unknown subcommand ${command}. Run spindle-lsp --help for usage.`);
   process.exitCode = 1;
 } else {
   // Default: start LSP server

@@ -184,8 +184,12 @@ describe('B76-dist: the executable built by `npm run build`', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
     expect(execFileSync(process.execPath, [dist.executable, '--version'], { encoding: 'utf8' }).trim()).toBe(pkg.version);
   });
-  it('rejects an unknown subcommand with stdin still open (#746)', async () => {
-    const child = spawn(process.execPath, [dist.executable, 'chek', 'story.tw'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  it.each([
+    ['chek', 'chek'],
+    ['', ''],
+    ['chek\x9b2J', 'chek\\x9b2J'],
+  ])('rejects unknown subcommand %j with stdin still open (#746)', async (command, displayed) => {
+    const child = spawn(process.execPath, [dist.executable, command, 'story.tw'], { stdio: ['pipe', 'pipe', 'pipe'] });
     let errors = '';
     child.stderr.on('data', data => { errors += data; });
     const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
@@ -193,7 +197,7 @@ describe('B76-dist: the executable built by `npm run build`', () => {
     });
     try {
       expect(await exitWithin(exited, 4000)).toEqual({ code: 1, signal: null });
-      expect(errors).toContain('Unknown subcommand "chek"');
+      expect(errors).toContain(`Unknown subcommand "${displayed}"`);
       expect(errors).toContain('--help');
     } finally {
       child.kill();
