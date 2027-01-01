@@ -99,6 +99,24 @@ describe('CLI check command', () => {
     expect(parsed.runs[0]).toHaveProperty('results');
   });
 
+  it('declares UTF-16 columns and bare CR line breaks in SARIF (#745)', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'spindle-cli-sarif-'));
+    try {
+      const file = join(directory, 'story.tw');
+      writeFileSync(join(directory, 'package.json'), '{}');
+      writeFileSync(file, ':: StoryVariables\r:: Start\r😀{unknownmacro}\r');
+      const { exitCode, output } = await captureStdout(() => runCheck(['--format', 'sarif', file]));
+      expect(exitCode).toBe(0);
+      const [run] = JSON.parse(output).runs;
+      expect(run.columnKind).toBe('utf16CodeUnits');
+      expect(run.newlineSequences).toEqual(['\r\n', '\r', '\n']);
+      const diagnostic = run.results.find((result: { ruleId: string }) => result.ruleId === 'SP100');
+      expect(diagnostic?.locations[0].physicalLocation.region).toMatchObject({ startLine: 3, startColumn: 3 });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('returns 0 when no files match', async () => {
     const { exitCode } = await captureStdout(() =>
       runCheck(['nonexistent-pattern-*.xyz']),

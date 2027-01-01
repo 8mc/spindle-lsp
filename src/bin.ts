@@ -49,6 +49,9 @@ if (optionArgs.includes('--help') || optionArgs.includes('-h')) {
 } else if (args[0] === 'mcp') {
   const { startMcpServer } = await import('./mcp/server.js');
   await startMcpServer(VERSION);
+} else if (args[0] && !args[0].startsWith('-')) {
+  console.error(`Unknown subcommand ${JSON.stringify(args[0])}. Run spindle-lsp --help for usage.`);
+  process.exitCode = 1;
 } else {
   // Default: start LSP server
   const { startServer } = await import('./server/server.js');

@@ -184,6 +184,21 @@ describe('B76-dist: the executable built by `npm run build`', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
     expect(execFileSync(process.execPath, [dist.executable, '--version'], { encoding: 'utf8' }).trim()).toBe(pkg.version);
   });
+  it('rejects an unknown subcommand with stdin still open (#746)', async () => {
+    const child = spawn(process.execPath, [dist.executable, 'chek', 'story.tw'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let errors = '';
+    child.stderr.on('data', data => { errors += data; });
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+    try {
+      expect(await exitWithin(exited, 4000)).toEqual({ code: 1, signal: null });
+      expect(errors).toContain('Unknown subcommand "chek"');
+      expect(errors).toContain('--help');
+    } finally {
+      child.kill();
+    }
+  });
   describe('CLI output drains before exit (#318)', () => {
     let project: string;
     beforeAll(() => {

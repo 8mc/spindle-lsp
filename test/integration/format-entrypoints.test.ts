@@ -67,6 +67,41 @@ function expectFormatted(source: string, output: string, eol: string): void {
   expect(output).toContain(withEol('{custom}\n  Custom content\n{/custom}\n', eol));
 }
 
+it('uses project indentation in CLI and MCP formatting and checks (#744)', async () => {
+  const source = ':: Start\n{if true}\nbody\n{/if}\n';
+  const formatted = source.replace('body', '\tbody');
+  const file = join(directory, 'story.tw');
+  writeFileSync(join(directory, '.prettierrc.json'), '{"tabWidth":4,"useTabs":true}');
+  writeFileSync(file, source);
+  const cli = (...args: string[]) => spawnSync(process.execPath, [dist.executable, 'format', ...args, file], {
+    cwd: directory, encoding: 'utf8',
+  });
+  expect(cli('--check').status).toBe(1);
+  const run = cli();
+  expect(run.status, run.stderr).toBe(0);
+  expect(readFileSync(file, 'utf8')).toBe(formatted);
+  expect(cli('--check').status).toBe(0);
+
+  const client = new Client({ name: 'test', version: '0' });
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [dist.executable, 'mcp'], cwd: directory,
+    env: { ...process.env } as Record<string, string>, stderr: 'ignore',
+  }));
+  const tool = async (name: string) => {
+    const response = await client.callTool({ name, arguments: { path: 'story.tw' } });
+    expect(response.isError).not.toBe(true);
+    return JSON.parse((response.content as { text: string }[])[0].text);
+  };
+  try {
+    expect(await tool('spindle_format_check')).toMatchObject({ alreadyFormatted: ['story.tw'] });
+    writeFileSync(file, source);
+    expect(await tool('spindle_format')).toMatchObject({ formatted: 1 });
+    expect(readFileSync(file, 'utf8')).toBe(formatted);
+  } finally {
+    await client.close();
+  }
+});
+
 it.each(['cli', 'mcp'])('ignores literal script closers through %s formatting (#351)', async entrypoint => {
   const body = '{print "x"}\n'.repeat(1000) + '{Section}\n'.repeat(1000) + 'tail\n';
   const source = ':: JS [script]\nconst example = "{/print}{/Section}";\n:: Start\n' + body;

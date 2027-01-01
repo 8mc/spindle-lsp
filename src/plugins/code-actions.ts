@@ -85,6 +85,7 @@ function codeActionsInScope(uri: string, diagnostics: SpindleDiagnostic[], works
   const actions: CodeAction[] = [];
   const declarations = new Map<'$' | '%', MacroConfigAction | null>();
   const declare = (sigil: '$' | '%', name: string) => {
+    if (options.storySourcesCurrent?.variableDeclarations === false) return [];
     if (!declarations.has(sigil)) declarations.set(sigil, prepareDeclaration(workspace, sigil, options));
     const action = declarations.get(sigil)?.(name);
     // Each diagnostic keeps its own action while sharing the prepared edit.
@@ -290,6 +291,7 @@ function prepareMacroConfig(
 
   // Prefer the live editor contents when the config is open.
   let text = editor?.getText() ?? workspace.documents.getText(configUri);
+  const diskOnly = text === undefined;
   if (!existingPath && text === undefined) {
     const start: Position = { line: 0, character: 0 };
     return macroName => ({
@@ -314,6 +316,7 @@ function prepareMacroConfig(
     }
   }
   if (text === undefined) return null;
+  const ambiguousFirstLine = diskOnly && text.startsWith('\uFEFF');
 
   try {
     const editFor = configPath.toLowerCase().endsWith('.json')
@@ -323,7 +326,9 @@ function prepareMacroConfig(
     return macroName => {
       try {
         const edit = editFor(macroName);
-        return edit ? { ...action(macroName), edits: [{ uri: configUri, ...edit }] } : null;
+        // The client's text model may omit the BOM on the first line.
+        if (!edit || (ambiguousFirstLine && edit.range.start.line === 0)) return null;
+        return { ...action(macroName), edits: [{ uri: configUri, ...edit }] };
       } catch {
         return null;
       }
@@ -738,8 +743,10 @@ export const codeActionsPlugin: SpindlePlugin = {
     const checkStorySources = (uri: string, diagnostics: SpindleDiagnostic[]) => {
       const sharedDestinations = diagnostics.some(diag => diag.code === DiagnosticCode.BrokenPassageLink);
       const storyVariablesOwner = diagnostics.some(diag => diag.code === DiagnosticCode.NoStoryVariables);
-      if (sharedDestinations || storyVariablesOwner) {
-        return ctx.checkStorySources?.(uri, { sharedDestinations, storyVariablesOwner });
+      const variableDeclarations = diagnostics.some(diag => diag.code === DiagnosticCode.UndeclaredVariable
+        || diag.code === DiagnosticCode.UndeclaredTransient);
+      if (sharedDestinations || storyVariablesOwner || variableDeclarations) {
+        return ctx.checkStorySources?.(uri, { sharedDestinations, storyVariablesOwner, variableDeclarations });
       }
     };
 

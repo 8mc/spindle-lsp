@@ -173,7 +173,7 @@ function headerLines(body: string): string[] {
   return splitLines(body).filter(line => /^\uFEFF*::/.test(line));
 }
 
-export function formattingRolesAgree(text: string, first?: TagAliases, second?: TagAliases): boolean {
+function formattingRolesAgree(text: string, first?: TagAliases, second?: TagAliases): boolean {
   return first === second || splitPassages(text.slice(bomLength(text))).every(({ header, startLine }) =>
     passageFormatKind(header, startLine, first) === passageFormatKind(header, startLine, second));
 }
@@ -183,7 +183,7 @@ async function formatLf(text: string, options?: FormatOptions): Promise<string> 
   const isDedentingSubMacro = options?.isDedentingSubMacro
     ?? ((name: string) => DEFAULT_DEDENTING.has(name.toLowerCase()));
   const prettier = await loadPrettier(options?.filePath, options?.indentation);
-  const indentation = options?.indentation && (prettier?.options ?? options.indentation);
+  const indentation = prettier?.options ?? options?.indentation;
 
   const passages = splitPassages(text);
   const resultLines: string[] = [];
@@ -364,22 +364,38 @@ export const formatPlugin: SpindlePlugin = {
       textDocument: { uri: string; [requestedDocumentUri]?: string };
       range?: Range;
       options?: FormattingOptions;
-    }): Promise<TextEdit[]> | TextEdit[] | null {
+    }): Promise<TextEdit[] | null> | TextEdit[] {
       const languageId = ctx.documentLanguageId?.(uri);
       const text = ctx.workspace.documents.getText(uri);
       if (text === undefined) return [];
-      return ctx.workspace.withDocumentScope(uri, workspace => {
+      return ctx.workspace.withDocumentScope(uri, async workspace => {
         if (!workspace.isSpindleProject()) return null;
         if (!workspace.isStoryDocument(uri, languageId) || workspace.isLegacyFormatSource(uri)) return [];
         const doc = TextDocument.create(uri, 'twee', 0, text);
+        const isBlock = snapshotIsBlock(workspace);
+        const usedRoles = new Map<string, boolean>();
         const options: FormatOptions = {
-          isBlock: snapshotIsBlock(workspace),
           isDedentingSubMacro: name => DEFAULT_DEDENTING.has(name.toLowerCase()),
           filePath: workspace.formattingPath(requestedUri),
           tagAliases: workspace.tagAliases,
           indentation: formatting && { tabWidth: formatting.tabSize, useTabs: !formatting.insertSpaces },
         };
-        return range ? rangeEdits(doc, range, options) : documentEdits(doc, options);
+        const format = (isBlock: NonNullable<FormatOptions['isBlock']>) => range
+          ? rangeEdits(doc, range, { ...options, isBlock }) : documentEdits(doc, { ...options, isBlock });
+        const edits = await format(name => {
+          const role = isBlock(name);
+          usedRoles.set(name, role);
+          return role;
+        });
+        if (await ctx.hasFormattingConflict?.(uri, text, async peer => {
+          if (!formattingRolesAgree(text, options.tagAliases, peer.tagAliases)) return false;
+          const peerIsBlock = snapshotIsBlock(peer);
+          for (const [name, role] of usedRoles) {
+            if (peerIsBlock(name) !== role) return isDeepStrictEqual(edits, await format(peerIsBlock));
+          }
+          return true;
+        })) return null;
+        return edits;
       });
     }
 

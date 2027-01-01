@@ -8,6 +8,7 @@ export const requestedDocumentUri = Symbol('requestedDocumentUri');
 export interface StorySourceChecks {
   sharedDestinations: boolean;
   storyVariablesOwner: boolean;
+  variableDeclarations: boolean;
 }
 
 /**
@@ -58,6 +59,8 @@ export interface PluginContext {
   isCurrentMacroConfig?(allowStartupFallback?: boolean): boolean;
   /** Whether the story inputs still agree with the name index, or null if the request is stale. */
   checkStorySources?(uri: string, options: StorySourceChecks): Promise<StorySourceChecks | null>;
+  /** Check active peer projects before returning edits to a shared document. */
+  hasFormattingConflict?(uri: string, text: string, agrees: (peer: WorkspaceModel) => Promise<boolean>): Promise<boolean>;
   /** Whether an active peer has started using any of these sources since indexing. */
   hasNewSharedSources?(uris: readonly string[]): Promise<boolean>;
   /** Route diagnostics through the session when a file belongs to multiple projects. */
