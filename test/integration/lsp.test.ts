@@ -3,7 +3,7 @@ import { existsSync, linkSync, readFileSync, writeFileSync, mkdtempSync, mkdirSy
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { compile } from '@rohal12/twee-ts';
+import { compile, parseTwee } from '@rohal12/twee-ts';
 import { openPlaySession } from '@rohal12/spindle/play';
 import { spawn } from 'node:child_process';
 import { build } from 'esbuild';
@@ -895,6 +895,86 @@ describe('Integration: LSP server over stdio', () => {
 
   afterAll(() => {
     if (serverBundleDir) rmSync(serverBundleDir, { recursive: true, force: true });
+  });
+
+  it.each(['[tag]\u00a0', '{}\u0085', '[tag] \t', '{} \t'])('follows compiler header boundaries when editing %j (#736)', async suffix => {
+    const header = `::  Card ${suffix}`;
+    const source = `:: Start\n[[Card]]\n\n${header}\nHello\n`;
+    const valid = parseTwee(header).passages.length === 1;
+    const dir = makeTempWorkspace({ 'story.tw': source });
+    const uri = uriFor(dir, 'story.tw');
+    const session = await startLsp(dir);
+    await didOpen(session, uri, source);
+    const textDocument = { uri };
+    const definition = await session.conn.sendRequest('textDocument/definition', {
+      textDocument, position: { line: 1, character: 3 },
+    });
+    if (valid) expect(definition).toMatchObject({ uri, range: { start: { line: 3 } } });
+    else expect(definition).toBeNull();
+    const edits = await session.conn.sendRequest<TextEdit[]>('textDocument/formatting', {
+      textDocument, options: { tabSize: 2, insertSpaces: true },
+    });
+    const formatted = TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, source), edits);
+    expect(formatted.split('\n')[3]).toBe(valid ? `:: Card ${suffix.trimEnd()}` : header);
+  });
+
+  it.each([false, true])('preserves trailing prose when folding with lineFoldingOnly=%s (#737)', async lineFoldingOnly => {
+    const source = ':: Start\nBefore {if true}\nHello\n{/if} after {if true}\nAgain\n{/if}\n';
+    const dir = makeTempWorkspace({ 'story.tw': source });
+    const uri = uriFor(dir, 'story.tw');
+    const session = await startLsp(dir, {}, { textDocument: { foldingRange: { lineFoldingOnly } } });
+    await didOpen(session, uri, source);
+    const ranges = await session.conn.sendRequest<Array<{ kind?: string }>>('textDocument/foldingRange', {
+      textDocument: { uri },
+    });
+    expect(ranges.filter(range => range.kind === undefined)).toEqual(lineFoldingOnly
+      ? [{ startLine: 1, endLine: 2 }, { startLine: 3, endLine: 5 }]
+      : [{ startLine: 1, endLine: 3, endCharacter: 5 }, { startLine: 3, endLine: 5, endCharacter: 5 }]);
+  });
+
+  it.each([
+    ['{$player.health}', '{$hero.health}', '$player'],
+    ['{textbox "player.health"}', '{textbox "hero.health"}', 'player'],
+    [String.raw`{textbox "$\u0070layer.health"}`, '{textbox "$hero.health"}', String.raw`$\u0070layer`],
+  ])('prepares a root rename only from the variable spelling in %s (#738)', async (usage, renamed, spelling) => {
+    const source = `:: StoryVariables\n$player = {health: 10}\n:: Start\n${usage}\n`;
+    const dir = makeTempWorkspace({ 'story.tw': source });
+    const uri = uriFor(dir, 'story.tw');
+    const session = await startLsp(dir);
+    await didOpen(session, uri, source);
+    const start = usage.indexOf(spelling);
+    const end = start + spelling.length;
+    const root = { textDocument: { uri }, position: { line: 3, character: start + 1 } };
+    const member = { ...root, position: { line: 3, character: end + 3 } };
+    expect(await session.conn.sendRequest('textDocument/prepareRename', member)).toBeNull();
+    expect(await session.conn.sendRequest('textDocument/rename', { ...member, newName: 'stamina' })).toEqual({ changes: {} });
+    expect(await session.conn.sendRequest('textDocument/prepareRename', root)).toEqual({
+      placeholder: 'player', range: { start: { line: 3, character: start }, end: { line: 3, character: end } },
+    });
+    const { changes } = await session.conn.sendRequest<WorkspaceEdit>('textDocument/rename', { ...root, newName: 'hero' });
+    expect(TextDocument.applyEdits(TextDocument.create(uri, 'twee', 1, source), changes![uri]))
+      .toBe(`:: StoryVariables\n$hero = {health: 10}\n:: Start\n${renamed}\n`);
+  });
+
+  it.each([
+    { insertSpaces: true, config: undefined, indent: '    ' },
+    { insertSpaces: false, config: undefined, indent: '\t' },
+    { insertSpaces: false, config: { tabWidth: 3, useTabs: false }, indent: '   ' },
+  ])('formats with editor and project indentation settings %# (#726)', async ({ insertSpaces, config, indent }) => {
+    const source = ':: Start\n{if true}\nHello\n{/if}\n';
+    const dir = makeTempWorkspace({ 'story.tw': source, ...(config && { '.prettierrc.json': JSON.stringify(config) }) });
+    const uri = uriFor(dir, 'story.tw');
+    const session = await startLsp(dir);
+    await didOpen(session, uri, source);
+    const params = { textDocument: { uri }, options: { tabSize: 4, insertSpaces } };
+    const range = { start: { line: 2, character: 0 }, end: { line: 3, character: 0 } };
+    const doc = TextDocument.create(uri, 'twee', 1, source);
+    for (const edits of [
+      await session.conn.sendRequest<TextEdit[]>('textDocument/formatting', params),
+      await session.conn.sendRequest<TextEdit[]>('textDocument/rangeFormatting', { ...params, range }),
+    ]) {
+      expect(TextDocument.applyEdits(doc, edits)).toBe(`:: Start\n{if true}\n${indent}Hello\n{/if}\n`);
+    }
   });
 
   it('initializes and answers editor requests with an overlong workspace pattern (#322)', async () => {

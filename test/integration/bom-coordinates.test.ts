@@ -132,7 +132,7 @@ for (const [label, prefix] of [['BOM', BOM], ['no BOM (control)', '']] as const)
       expect(first.slice(5, 9)).toEqual([0, 3, 3, NAMESPACE]);
     });
 
-    it('a target loaded from disk (never opened) is renamed in its own file coordinates', async () => {
+    it('uses confirmed first-line coordinates for a cross-file rename (#739)', async () => {
       const target = `${prefix}:: Old\nhi\n`;
       const targetUri = pathToFileURL(join(directory, 'target.tw')).toString();
       const files = {
@@ -141,15 +141,30 @@ for (const [label, prefix] of [['BOM', BOM], ['no BOM (control)', '']] as const)
       };
       for (const [name, text] of Object.entries(files)) writeFileSync(join(directory, name), text);
       await open(uri, `:: Elsewhere\n[[Old]]\n`);
-      // the workspace scan runs after initialized; wait until the target is known
+      // The workspace scan runs after initialized; wait until the definition is known.
       const deadline = Date.now() + 8000;
-      let changes: Record<string, Edit[]> = {};
+      let definition: unknown;
       while (Date.now() < deadline) {
-        changes = await rename(uri, 1, 3, 'New');
-        if (changes[targetUri]) break;
+        definition = await conn.sendRequest('textDocument/definition', {
+          textDocument: { uri }, position: { line: 1, character: 3 },
+        });
+        if (definition && (!Array.isArray(definition) || definition.length)) break;
         await new Promise(r => setTimeout(r, 100));
       }
-      expect(changes[targetUri], 'the disk-loaded target is part of the rename').toBeDefined();
+      expect(definition).toMatchObject({ uri: targetUri });
+      if (prefix) {
+        await expect(rename(uri, 1, 3, 'New')).rejects.toThrow(/open .*target\.tw.*byte order mark/i);
+        await open(targetUri, target.slice(shift));
+        const changes = await rename(uri, 1, 3, 'New');
+        expect(changes[targetUri][0].range).toEqual(range(0, 3, 6));
+        expect(apply(targetUri, target.slice(shift), changes[targetUri])).toBe(':: New\nhi\n');
+
+        await conn.sendNotification('textDocument/didChange', {
+          textDocument: { uri: targetUri, version: 2 }, contentChanges: [{ text: target }],
+        });
+      }
+      const changes = await rename(uri, 1, 3, 'New');
+      expect(changes[targetUri], 'the target is part of the rename').toBeDefined();
       expect(apply(targetUri, target, changes[targetUri])).toBe(`${prefix}:: New\nhi\n`);
       expect(changes[targetUri][0].range).toEqual(range(0, 3 + shift, 6 + shift));
     });

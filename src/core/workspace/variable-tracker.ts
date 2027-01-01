@@ -1,6 +1,6 @@
 import { analyzeStoryCodeEffects, builtinMacros, isBlockMacro, parseCode, type CodeEffectsSource, type FieldSchema, type ToolingMacro } from '@rohal12/spindle/tooling';
 import type { DeclaredVariable, Position, Range } from '../types.js';
-import { collectVariableReferences } from '../parsing/executable-refs.js';
+import { collectVariableReferences, variableNameRange } from '../parsing/executable-refs.js';
 import { DocumentMarkup, type MarkupContext } from '../markup/passage-markup.js';
 import { buildLineStarts, offsetToPosition } from '../text.js';
 import { PassageIndex } from './passage-index.js';
@@ -33,6 +33,7 @@ interface VariableUsage {
   baseName: string;
   fullName: string;
   range: Range;
+  rootRange?: Range;
 }
 
 /** A `$var.member` / `%var.member` access on a variable declared as an array. */
@@ -219,6 +220,12 @@ export class VariableTracker {
           fullName: ref.path,
           range: passage.range(ref.start, ref.end),
         };
+        if (ref.binding) usage.rootRange = passage.range(ref.start, ref.binding.nameEnd);
+        else if (ref.path === ref.name) usage.rootRange = usage.range;
+        else {
+          const name = variableNameRange(passage, ref);
+          if (name) usage.rootRange = { start: usage.range.start, end: name.end };
+        }
         (ref.sigil === '$' ? usages : transientUsages).push(usage);
       }
     }
@@ -284,7 +291,7 @@ export class VariableTracker {
   }
 
   /** The executable usage or declaration containing the cursor, in source coordinates. */
-  referenceAt(uri: string, position: Position): { sigil: '$' | '%'; name: string; range: Range } | null {
+  referenceAt(uri: string, position: Position, rootOnly = false): { sigil: '$' | '%'; name: string; range: Range } | null {
     const contains = (range: Range) =>
       (position.line > range.start.line || (position.line === range.start.line && position.character >= range.start.character)) &&
       (position.line < range.end.line || (position.line === range.end.line && position.character <= range.end.character));
@@ -293,7 +300,10 @@ export class VariableTracker {
       ['$', this.usagesByUri.get(uri), this.variables.occurrences],
       ['%', this.transientUsagesByUri.get(uri), this.transients.occurrences],
     ] as const) {
-      const candidates = (usages ?? []).map(u => ({ name: u.baseName, range: u.range }));
+      const candidates = (usages ?? []).flatMap(usage => {
+        const range = rootOnly ? usage.rootRange : usage.range;
+        return range ? [{ name: usage.baseName, range }] : [];
+      });
       for (const declaration of declarations) {
         if (declaration.declarationUri === uri && declaration.declarationRange) candidates.push({ name: declaration.name, range: declaration.declarationRange });
       }
