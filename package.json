@@ -21,7 +21,7 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@rohal12/spindle": "0.64.106",
     "@rohal12/twee-ts": "^2.1.0",
-    "glob": "^15.0.11",
+    "glob": "^15.0.14",
     "happy-dom": "^21.0.4",
     "koffi": "3.5.1",
     "minimatch": "^11.0.31",
